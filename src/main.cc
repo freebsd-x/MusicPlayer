@@ -12,6 +12,8 @@
 #include <xkit/application.h>
 #include <xkit/widget.h>
 #include <xkit/xbus_client.h>
+#include <xkit/file_dialog.h>
+#include <xkit/media_file.h>
 #include <shared/protocol.h>
 
 extern "C" {
@@ -56,12 +58,14 @@ struct PlaybackEngine {
     std::atomic<uint32_t> volume{80};
     std::atomic<int>      skip{0};
     std::mutex            path_mtx;
-    std::string           current_path;
+    int                   current_fd{-1};
+    std::atomic<bool>     failed{false};   // the current track can't be played
 };
 
 // ── Track metadata ────────────────────────────────────────────────────────────
 
 struct TrackMeta {
+    std::shared_ptr<fbx::xserver::UniqueFd> file;   // the sandbox opens no paths: tracks are held open
     std::string path;
     std::string title;
     std::string artist;
@@ -69,13 +73,14 @@ struct TrackMeta {
     uint32_t    duration_ms{0};
 };
 
-static TrackMeta extractMeta(const std::string& path) noexcept {
+static TrackMeta extractMeta(fbx::xserver::UniqueFd file, const std::string& path) noexcept {
     TrackMeta m;
+    m.file  = std::make_shared<fbx::xserver::UniqueFd>(std::move(file));
     m.path  = path;
     m.title = path.substr(path.rfind('/') + 1);
 
-    AVFormatContext* fc = nullptr;
-    if (avformat_open_input(&fc, path.c_str(), nullptr, nullptr) != 0) return m;
+    AVFormatContext* fc = openMediaFd(m.file->get(), m.title);
+    if (!fc) return m;
     avformat_find_stream_info(fc, nullptr);
 
     if (fc->duration != AV_NOPTS_VALUE && fc->duration > 0)
@@ -89,7 +94,7 @@ static TrackMeta extractMeta(const std::string& path) noexcept {
     m.artist = tag("artist");
     m.album  = tag("album");
 
-    avformat_close_input(&fc);
+    closeMediaFd(fc);
     return m;
 }
 
@@ -130,6 +135,8 @@ static void reportState(XBusClient& xbus, const PlaybackEngine& eng,
 
 // ── Playback thread ───────────────────────────────────────────────────────────
 
+static constexpr int kOutputRate = 44100;
+
 static void playbackThread(int dsp_fd, std::shared_ptr<PlaybackEngine> eng,
                            std::shared_ptr<std::vector<TrackMeta>> playlist,
                            std::shared_ptr<std::atomic<int>> cur_idx,
@@ -137,7 +144,7 @@ static void playbackThread(int dsp_fd, std::shared_ptr<PlaybackEngine> eng,
     while (!eng->quit.load()) {
         if (!eng->playing.load()) { usleep(10'000); continue; }
 
-        std::string path;
+        int fd = -1;
         int idx = cur_idx->load();
         if (idx < 0 || idx >= static_cast<int>(playlist->size())) {
             eng->playing = false;
@@ -145,19 +152,19 @@ static void playbackThread(int dsp_fd, std::shared_ptr<PlaybackEngine> eng,
         }
         {
             std::lock_guard<std::mutex> lk(eng->path_mtx);
-            path = eng->current_path;
+            fd = eng->current_fd;
         }
-        if (path.empty()) { eng->playing = false; continue; }
+        if (fd < 0) { eng->playing = false; continue; }
 
-        AVFormatContext* fc = nullptr;
-        if (avformat_open_input(&fc, path.c_str(), nullptr, nullptr) != 0) {
-            eng->playing = false; eng->at_end = true; continue;
+        AVFormatContext* fc = openMediaFd(fd);
+        if (!fc) {
+            eng->failed = true; eng->playing = false; eng->at_end = true; continue;
         }
         avformat_find_stream_info(fc, nullptr);
 
         const AVCodec* codec = nullptr;
         int asi = av_find_best_stream(fc, AVMEDIA_TYPE_AUDIO, -1, -1, &codec, 0);
-        if (asi < 0) { avformat_close_input(&fc); eng->playing = false; continue; }
+        if (asi < 0) { closeMediaFd(fc); eng->failed = true; eng->playing = false; continue; }
 
         AVCodecContext* cc = avcodec_alloc_context3(codec);
         avcodec_parameters_to_context(cc, fc->streams[asi]->codecpar);
@@ -168,13 +175,13 @@ static void playbackThread(int dsp_fd, std::shared_ptr<PlaybackEngine> eng,
         av_opt_set_chlayout  (swr, "in_chlayout",    &cc->ch_layout, 0);
         av_opt_set_chlayout  (swr, "out_chlayout",   &stereo,        0);
         av_opt_set_int       (swr, "in_sample_rate",  cc->sample_rate, 0);
-        av_opt_set_int       (swr, "out_sample_rate", 44100,           0);
+        av_opt_set_int       (swr, "out_sample_rate", kOutputRate,     0);
         av_opt_set_sample_fmt(swr, "in_sample_fmt",   cc->sample_fmt,  0);
         av_opt_set_sample_fmt(swr, "out_sample_fmt",  AV_SAMPLE_FMT_S16, 0);
         swr_init(swr);
 
         if (dsp_fd >= 0) {
-            int fmt = AFMT_S16_LE, ch = 2, rate = 44100;
+            int fmt = AFMT_S16_LE, ch = 2, rate = kOutputRate;
             ioctl(dsp_fd, SNDCTL_DSP_SETFMT,   &fmt);
             ioctl(dsp_fd, SNDCTL_DSP_CHANNELS, &ch);
             ioctl(dsp_fd, SNDCTL_DSP_SPEED,    &rate);
@@ -227,6 +234,9 @@ static void playbackThread(int dsp_fd, std::shared_ptr<PlaybackEngine> eng,
                         pcm[i] = static_cast<int16_t>(pcm[i] * vol / 100);
                     write(dsp_fd, pcm.data(),
                           static_cast<size_t>(converted) * 2 * sizeof(int16_t));
+                } else if (converted > 0) {
+                    // No sound device: keep time anyway, or the track is over at once.
+                    usleep(static_cast<useconds_t>(converted * 1'000'000LL / kOutputRate));
                 }
             }
             av_packet_unref(pkt);
@@ -244,7 +254,7 @@ static void playbackThread(int dsp_fd, std::shared_ptr<PlaybackEngine> eng,
         av_packet_free(&pkt);
         swr_free(&swr);
         avcodec_free_context(&cc);
-        avformat_close_input(&fc);
+        closeMediaFd(fc);
 
         idx = cur_idx->load();
         if (xbus_ptr && idx >= 0 && idx < static_cast<int>(playlist->size()))
@@ -255,12 +265,14 @@ static void playbackThread(int dsp_fd, std::shared_ptr<PlaybackEngine> eng,
 // ── Main ──────────────────────────────────────────────────────────────────────
 
 int main(int argc, char* argv[]) {
-    int dsp_fd = open("/dev/dsp", O_WRONLY);
+    // FBX_NO_AUDIO: tests keep time without touching the sound card.
+    int dsp_fd = std::getenv("FBX_NO_AUDIO") ? -1 : open("/dev/dsp", O_WRONLY);
     if (dsp_fd < 0)
         std::fprintf(stderr, "[MusicPlayer] /dev/dsp unavailable — audio disabled\n");
 
     // ── Shared state ──────────────────────────────────────────────────────────
     auto playlist  = std::make_shared<std::vector<TrackMeta>>();
+    playlist->reserve(1024);
     auto cur_idx   = std::make_shared<std::atomic<int>>(-1);
     auto eng       = std::make_shared<PlaybackEngine>();
 
@@ -494,6 +506,8 @@ int main(int argc, char* argv[]) {
                 if (!t.album.empty()) sub += (sub.empty() ? "" : " — ") + t.album;
                 track_sub->setText(truncate(sub, 40));
 
+                if (eng->failed.load()) track_sub->setText("Can't play this file");
+
                 play_lbl->setText(eng->playing.load() ? "⏸" : "▶");
 
                 uint32_t pos = eng->position_ms.load();
@@ -511,11 +525,12 @@ int main(int argc, char* argv[]) {
                 const auto& t = (*playlist)[static_cast<size_t>(idx)];
                 {
                     std::lock_guard<std::mutex> lk(eng->path_mtx);
-                    eng->current_path = t.path;
+                    eng->current_fd = t.file ? t.file->get() : -1;
                 }
                 eng->duration_ms  = t.duration_ms;
                 eng->position_ms  = 0;
                 eng->at_end       = false;
+                eng->failed       = false;
                 eng->skip         = 0;
                 eng->playing      = true;
 
@@ -558,8 +573,21 @@ int main(int argc, char* argv[]) {
                 eng->seek_requested = true;
             };
 
-            *on_add = []() {
-                // File dialog not available in sandbox; tracks loaded via argv
+            // The sandbox opens no paths: the user picks, and the track stays open.
+            *on_add = [=]() {
+                XFileDialog::pickToOpen(*xbus_ptr, "Add Music", "", [=](XFileDialog::Picked p) {
+                    if (p.cancelled) return;
+                    if (!p.fd) { queue_info->setText("Couldn't open that file: " + p.error); return; }
+                    // The playback thread reads the list: it mustn't move.
+                    if (playlist->size() == playlist->capacity()) {
+                        queue_info->setText("The playlist is full");
+                        return;
+                    }
+                    const bool first = playlist->empty();
+                    playlist->push_back(extractMeta(std::move(p.fd), p.path));
+                    if (*rebuild_list) (*rebuild_list)();
+                    if (first && *play_track) (*play_track)(0);
+                });
             };
 
             // ── Start playback thread ────────────────────────────────────────
@@ -628,8 +656,13 @@ int main(int argc, char* argv[]) {
 
             // ── Load files from command line ─────────────────────────────────
             // Every file argument; xshell's "--open" flag itself isn't a track.
-            for (int i = 1; i < saved_argc; ++i)
-                if (saved_argv[i][0] != '-') playlist->push_back(extractMeta(saved_argv[i]));
+            // (this runs before the sandbox starts, so paths still open)
+            for (int i = 1; i < saved_argc; ++i) {
+                if (saved_argv[i][0] == '-') continue;
+                fbx::xserver::UniqueFd file(::open(saved_argv[i], O_RDONLY | O_CLOEXEC));
+                if (file) playlist->push_back(extractMeta(std::move(file), saved_argv[i]));
+                else std::fprintf(stderr, "[MusicPlayer] can't open %s\n", saved_argv[i]);
+            }
             if (*rebuild_list) (*rebuild_list)();
             if (!playlist->empty() && *play_track) (*play_track)(0);
         });
