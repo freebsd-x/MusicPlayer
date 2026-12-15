@@ -347,6 +347,7 @@ int main(int argc, char* argv[]) {
             eng->seek_requested  = true;
         });
     seek_slider->setFixedSize(340.0f, 0.0f);
+    seek_slider->setAccessibilityLabel("Position");
 
     // ── Transport buttons ─────────────────────────────────────────────────────
     auto play_lbl = std::make_shared<TextWidget>("▶", 18.0f);
@@ -366,6 +367,11 @@ int main(int argc, char* argv[]) {
     auto rew_btn  = mk_btn("◀◀", on_rew);
     auto fwd_btn  = mk_btn("▶▶", on_fwd);
     auto next_btn = mk_btn("▶|", on_next);
+    // Their symbols say nothing to a screen reader: these are its names.
+    prev_btn->setAccessibilityLabel("Previous track");
+    rew_btn->setAccessibilityLabel("Rewind");
+    fwd_btn->setAccessibilityLabel("Fast forward");
+    next_btn->setAccessibilityLabel("Next track");
 
     auto play_btn = std::make_shared<ButtonWidget>(play_lbl,
         [on_play]() { if (*on_play) (*on_play)(); });
@@ -373,6 +379,7 @@ int main(int argc, char* argv[]) {
     play_btn->setPadding(10.0f);
     play_btn->setBackgroundColor(Color{0.18f, 0.20f, 0.30f, 1.0f});
     play_btn->setFixedSize(44.0f, 44.0f);
+    play_btn->setAccessibilityLabel("Play or pause");
 
     auto transport_row = std::make_shared<FlexRow>();
     transport_row->setGap(8.0f);
@@ -397,6 +404,7 @@ int main(int argc, char* argv[]) {
             vol_lbl->setText(buf);
         });
     vol_slider->setFixedSize(200.0f, 0.0f);
+    vol_slider->setAccessibilityLabel("Volume");
 
     auto vol_row = std::make_shared<FlexRow>();
     vol_row->setGap(8.0f);
