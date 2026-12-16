@@ -1,0 +1,235 @@
+#include "../src/library.h"
+#include "../src/player.h"
+#include "../src/queue.h"
+
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <fcntl.h>
+#include <filesystem>
+#include <fstream>
+#include <gtest/gtest.h>
+#include <set>
+#include <unistd.h>
+
+using namespace music;
+using fbx::xserver::UniqueFd;
+
+namespace {
+Song song(const std::string& t, const std::string& artist = "", const std::string& album = "", uint32_t track = 0) {
+    Song s;
+    s.path = album + "/" + t + ".flac";
+    s.title = t;
+    s.artist = artist;
+    s.album = album;
+    s.track = track;
+    return s;
+}
+std::vector<Song> letters(const char* s) { std::vector<Song> v; for (; *s; ++s) v.push_back(song(std::string(1, *s))); return v; }
+std::string order(const Queue& q) { std::string s; for (const auto& i : q.items()) s += i.song.title; return s; }
+std::string sorted(std::string s) { std::sort(s.begin(), s.end()); return s; }
+
+struct Folder {
+    std::string path;
+    Folder() { char t[] = "/tmp/fbx-music-XXXXXX"; path = ::mkdtemp(t); }
+    ~Folder() { std::error_code ec; std::filesystem::remove_all(path, ec); }
+    // A sound of `frames`, as a WAV file: 0, 1, 2 … going up, from `from`.
+    void wav(const std::string& name, int from, uint32_t frames) const {
+        std::ofstream f(path + "/" + name, std::ios::binary);
+        const auto u32 = [&](uint32_t v) { f.write(reinterpret_cast<const char*>(&v), 4); };
+        const auto u16 = [&](uint16_t v) { f.write(reinterpret_cast<const char*>(&v), 2); };
+        f << "RIFF"; u32(36 + frames * 4); f << "WAVEfmt "; u32(16); u16(1); u16(2); u32(44100); u32(44100 * 4); u16(4); u16(16); f << "data"; u32(frames * 4);
+        for (uint32_t i = 0; i < frames; ++i) for (int c = 0; c < 2; ++c) u16(static_cast<uint16_t>((static_cast<uint32_t>(from) + i) % 30000));
+    }
+    Player::Track track(const std::string& name, uint64_t id) const { return {std::make_shared<UniqueFd>(::open((path + "/" + name).c_str(), O_RDONLY)), name, id}; }
+};
+template <typename F> bool soon(F f) { for (int i = 0; i < 500; ++i) { if (f()) return true; ::usleep(10000); } return false; }
+}  // namespace
+
+TEST(Queue, GoesOnAndAround) {
+    Queue q(1);
+    q.set(letters("abc"), 1);
+    EXPECT_EQ(q.song()->title, "b");
+    EXPECT_EQ(q.next(true), 2u);
+    EXPECT_EQ(q.previous(), 0u);
+    q.go(2);
+    EXPECT_FALSE(q.next(true));
+    q.setRepeat(Repeat::All);
+    EXPECT_EQ(q.next(true), 0u);
+    q.setRepeat(Repeat::One);
+    EXPECT_EQ(q.next(true), 2u);
+    EXPECT_EQ(q.next(false), 0u);   // asked for: on
+}
+
+TEST(Queue, ShuffleKeepsWhatPlaysAndGivesTheOrderBack) {
+    Queue q(7);
+    q.set(letters("abcdefghij"), 2);
+    q.setShuffled(true);
+    EXPECT_EQ(q.song()->title, "c");
+    EXPECT_EQ(order(q).substr(0, 3), "abc");        // what was heard stays
+    EXPECT_NE(order(q), "abcdefghij");
+    EXPECT_EQ(sorted(order(q)), "abcdefghij");
+    q.go(5);
+    const std::string playing = q.song()->title;
+    q.setShuffled(false);
+    EXPECT_EQ(order(q), "abcdefghij");
+    EXPECT_EQ(q.song()->title, playing);
+    // Chosen while it's shuffled: that one first, and all the others to come.
+    q.setShuffled(true);
+    q.set(letters("klmno"), 3);
+    EXPECT_EQ(*q.current(), 0u);
+    EXPECT_EQ(q.song()->title, "n");
+    EXPECT_EQ(sorted(order(q)), "klmno");
+    q.setShuffled(false);
+    EXPECT_EQ(order(q), "klmno");
+}
+
+TEST(Queue, MovesAddsAndRemoves) {
+    Queue q(1);
+    q.set(letters("abcde"), 2);
+    q.move(0, 4);
+    EXPECT_EQ(order(q), "bcdea");
+    EXPECT_EQ(q.song()->title, "c");
+    q.move(4, 0);
+    EXPECT_EQ(order(q), "abcde");
+    EXPECT_EQ(q.song()->title, "c");
+    q.move(2, 3);
+    EXPECT_EQ(order(q), "abdce");
+    EXPECT_EQ(q.song()->title, "c");
+    q.playNext(letters("xy"));
+    EXPECT_EQ(order(q), "abdcxye");
+    q.setShuffled(true);
+    q.setShuffled(false);
+    EXPECT_EQ(order(q), "abdcxye");                 // the order it was given by hand
+    EXPECT_FALSE(q.remove(0));
+    EXPECT_EQ(q.song()->title, "c");
+    EXPECT_TRUE(q.remove(2));
+    EXPECT_EQ(q.song()->title, "x");
+    q.removeIf([](const Song& s) { return s.title != "e"; });
+    EXPECT_EQ(order(q), "e");
+    EXPECT_TRUE(q.remove(0));
+    EXPECT_FALSE(q.current());
+    q.playNext(letters("z"));
+    EXPECT_EQ(q.song()->title, "z");
+}
+
+TEST(Library, KeepsASongAndReadsItBack) {
+    Song s = song("A\\B\tC\nD", "가수", "앨범", 3);
+    s.disc = 2; s.ms = 123456; s.size = 1LL << 40; s.mtime = 1700000000; s.album_artist = "x";
+    Song t;
+    ASSERT_TRUE(parseSong(songLine(s), t));
+    EXPECT_EQ(t.title, s.title);
+    EXPECT_EQ(t.artist, s.artist);
+    EXPECT_EQ(t.size, s.size);
+    EXPECT_EQ(t.mtime, s.mtime);
+    EXPECT_EQ(t.ms, s.ms);
+    EXPECT_EQ(songLine(s).find('\n'), std::string::npos);
+    for (const char* bad : {"", "\t\t\t\t\t\t\t\t\t", "a\tb", "a\tb\tc\td\te\tx\t0\t0\t0\t0"}) EXPECT_FALSE(parseSong(bad, t)) << bad;
+}
+
+TEST(Library, AlbumsAndArtists) {
+    std::vector<Song> all{song("Ten", "The Cure", "Wish", 10), song("Two", "The Cure", "Wish", 2), song("Solo", "Björk"),
+                          song("Hit", "ABBA", "Greatest Hits", 1), song("Hit", "Queen", "Greatest Hits", 1), song("노래", "가수", "앨범", 1)};
+    all[3].path = "ABBA/Greatest Hits/1.mp3";
+    all[4].path = "Queen/Greatest Hits/1.mp3";
+    all.push_back(song("Guest", "The Cure & Friend", "Wish", 3));
+    all.back().album_artist = "The Cure";
+    all[0].album_artist = all[1].album_artist = "THE CURE";
+    const auto al = albums(all);
+    ASSERT_EQ(al.size(), 4u);                       // two Greatest Hits, one Wish
+    EXPECT_EQ(al[0].name, "Greatest Hits");
+    EXPECT_EQ(al[1].name, "Greatest Hits");
+    EXPECT_EQ(al[2].name, "Wish");
+    ASSERT_EQ(al[2].songs.size(), 3u);
+    EXPECT_EQ(all[al[2].songs[0]].title, "Two");
+    EXPECT_EQ(all[al[2].songs[2]].title, "Ten");
+    const auto ar = artists(all);
+    ASSERT_EQ(ar.size(), 5u);
+    EXPECT_EQ(ar[0].name, "ABBA");
+    EXPECT_EQ(ar[1].name, "Björk");
+    EXPECT_EQ(ar[2].songs.size(), 3u);              // under C
+    EXPECT_TRUE(matches(all[2], "BJÖRK solo"));
+    EXPECT_FALSE(matches(all[2], "björk wish"));
+    EXPECT_TRUE(matches(all[5], "앨범 노"));
+    EXPECT_TRUE(matches(all[5], "  "));
+}
+
+TEST(Library, TheCoverOfAFolder) {
+    EXPECT_EQ(coverAmong({"a.mp3", "back.jpg", "Folder.JPG", "x.png"}), "Folder.JPG");
+    EXPECT_EQ(coverAmong({"Folder.jpg", "cover.png"}), "cover.png");
+    EXPECT_EQ(coverAmong({"scan.jpeg"}), "scan.jpeg");
+    EXPECT_EQ(coverAmong({"a.mp3"}), "");
+}
+
+TEST(Library, ScansTagsOnce) {
+    const Folder d;
+    std::filesystem::create_directories(d.path + "/One");
+    d.wav("One/song.wav", 0, 44100);
+    std::ofstream(d.path + "/One/broken.mp3") << "not music at all";
+    std::ofstream(d.path + "/note.txt") << "x";
+    const UniqueFd f(::open(d.path.c_str(), O_RDONLY | O_DIRECTORY));
+    const std::atomic<bool> stop{false};
+    auto all = scan(f.get(), {}, stop);
+    ASSERT_EQ(all.size(), 1u);
+    EXPECT_EQ(all[0].path, "One/song.wav");
+    EXPECT_EQ(all[0].title, "song");
+    EXPECT_NEAR(all[0].ms, 1000, 2);
+    all[0].title = "As it was read";                // it hasn't changed: it isn't read again
+    auto again = scan(f.get(), all, stop);
+    ASSERT_EQ(again.size(), 1u);
+    EXPECT_EQ(again[0].title, "As it was read");
+    d.wav("One/song.wav", 0, 88200);
+    again = scan(f.get(), all, stop);
+    EXPECT_EQ(again[0].title, "song");
+}
+
+TEST(Player, NothingBetweenTwoSongs) {
+    const Folder d;
+    d.wav("a.wav", 0, 10000);
+    d.wav("b.wav", 10000, 12345);
+    std::mutex m;
+    std::vector<int16_t> heard;
+    std::atomic<int> nexts{0}, ends{0};
+    Player p([&](const int16_t* pcm, size_t n) { std::lock_guard lk(m); heard.insert(heard.end(), pcm, pcm + n * 2); });
+    p.on_next = [&](uint64_t id) { if (id == 2) ++nexts; };
+    p.on_end = [&] { ++ends; };
+    p.setVolume(100);
+    p.play(d.track("a.wav", 1), 0, false);
+    p.setNext(d.track("b.wav", 2));
+    ::usleep(50000);
+    { std::lock_guard lk(m); EXPECT_TRUE(heard.empty()); }
+    p.setPlaying(true);
+    ASSERT_TRUE(soon([&] { return ends.load() == 1; }));
+    EXPECT_EQ(nexts.load(), 1);
+    ASSERT_EQ(heard.size(), 22345u * 2);
+    for (size_t i = 0; i < 22345; ++i) ASSERT_EQ(heard[i * 2], static_cast<int16_t>(i)) << i;
+    EXPECT_FALSE(p.playing());
+}
+
+TEST(Player, SeeksAndSaysWhatItCant) {
+    const Folder d;
+    d.wav("a.wav", 0, 29000);
+    std::ofstream(d.path + "/bad.mp3") << "no";
+    std::mutex m;
+    std::vector<int16_t> heard;
+    std::atomic<int> ends{0};
+    std::atomic<uint64_t> failed{0};
+    Player p([&](const int16_t* pcm, size_t n) { std::lock_guard lk(m); heard.insert(heard.end(), pcm, pcm + n * 2); });
+    p.on_end = [&] { ++ends; };
+    p.on_failed = [&](uint64_t id) { failed = id; };
+    p.setVolume(100);
+    p.play(d.track("a.wav", 1), 500, true);
+    ASSERT_TRUE(soon([&] { return ends.load() == 1; }));
+    ASSERT_FALSE(heard.empty());
+    EXPECT_NEAR(heard[0], 22050, 4100);             // from the piece of sound half a second is in
+    EXPECT_EQ(heard.back(), 28999);
+    p.play(d.track("bad.mp3", 9), 0, true);
+    ASSERT_TRUE(soon([&] { return failed.load() == 9; }));
+    EXPECT_FALSE(p.playing());
+    p.play({nullptr, "gone", 10}, 0, true);
+    ASSERT_TRUE(soon([&] { return failed.load() == 10; }));
+    p.play(d.track("a.wav", 1), 0, true);           // and it still plays
+    ASSERT_TRUE(soon([&] { return ends.load() == 2; }));
+    p.stop();
+    EXPECT_EQ(p.position(), 0u);
+}
