@@ -6,12 +6,13 @@
 //   library  what the files say of themselves      queue   what plays, and in which order
 //   player   the sound, one song into the next     store   what's kept between two times
 //
-// /dev/dsp and the app's own folder are opened before XApplication::Run, the sandbox being
-// on after that; the music folder comes from the desktop (MediaFolder), to read only.
+// The app's own folder is opened before XApplication::Run, the sandbox being on after
+// that; the music folder comes from the desktop (MediaFolder), to read only.
 
 #include "library.h"
 #include "player.h"
 #include "queue.h"
+#include "ring_out.h"
 #include "store.h"
 
 #include "shared/protocol.h"
@@ -39,9 +40,7 @@
 #include <format>
 #include <memory>
 #include <string>
-#include <sys/ioctl.h>
 #include <sys/mman.h>
-#include <sys/soundcard.h>
 #include <thread>
 #include <unistd.h>
 #include <unordered_map>
@@ -74,35 +73,14 @@ std::string uriToPath(std::string p) {
     return p;
 }
 
-// The sound card, or nothing to hear and time kept all the same.
-Player::Sink soundTo(int dsp) {
-    if (dsp < 0) return [](const int16_t*, size_t frames) { ::usleep(static_cast<useconds_t>(frames * 1'000'000ULL / Player::kRate)); };
-    int fragment = 12 << 16 | 12, format = AFMT_S16_LE, channels = 2, rate = Player::kRate;   // (a quarter of a second ahead)
-    (void)::ioctl(dsp, SNDCTL_DSP_SETFRAGMENT, &fragment);
-    (void)::ioctl(dsp, SNDCTL_DSP_SETFMT, &format);
-    (void)::ioctl(dsp, SNDCTL_DSP_CHANNELS, &channels);
-    (void)::ioctl(dsp, SNDCTL_DSP_SPEED, &rate);
-    return [dsp](const int16_t* pcm, size_t frames) {
-        const auto* at = reinterpret_cast<const char*>(pcm);
-        for (size_t left = frames * 4; left > 0;) {
-            const ssize_t n = ::write(dsp, at, left);
-            if (n < 0 && errno == EINTR) continue;
-            if (n <= 0) { ::usleep(static_cast<useconds_t>(left * 250'000 / Player::kRate)); return; }   // (unplugged: time goes on)
-            at += n;
-            left -= static_cast<size_t>(n);
-        }
-    };
-}
-
 class App {
 public:
-    explicit App(int dsp)
-        : player_(soundTo(dsp), [dsp] { if (dsp >= 0) (void)::ioctl(dsp, SNDCTL_DSP_RESET, nullptr); },
-                  [dsp]() -> uint32_t { int b = 0; return dsp >= 0 && ::ioctl(dsp, SNDCTL_DSP_GETODELAY, &b) == 0 && b > 0 ? static_cast<uint32_t>(b / 4 * 1000LL / Player::kRate) : 0; }) {}
+    App() : player_([this](const int16_t* pcm, size_t frames) { out_.write(pcm, frames); }, [this] { out_.drop(); }, [this] { return out_.waitingMs(); }) {}
     std::shared_ptr<Widget> build();
     void start(XBusClient& bus, const std::vector<std::string>& files);
 
 private:
+    music::RingOut out_;                     // (before the player, whose thread uses it)
     enum class Show { Songs, Albums, Artists, Playlists, Queue, Album, Artist, Playlist };
     // A row: songs, or a group of them.
     struct Row { std::vector<Song> songs; size_t which = 0; };
@@ -970,6 +948,16 @@ std::shared_ptr<Widget> App::build() {
 }
 
 void App::start(XBusClient& bus, const std::vector<std::string>& files) {
+    // Sound, unless it's a test that only keeps time (FBX_NO_AUDIO).
+    if (!std::getenv("FBX_NO_AUDIO")) if (auto fd = out_.open()) {
+        AudioStreamRequest r{};
+        r.sample_rate_ = music::RingOut::kRate;
+        r.channels_ = 2;
+        r.bit_depth_ = 16;
+        r.buffer_size_ = static_cast<uint32_t>(music::RingOut::kBytes);
+        r.flags_ = kAudioStreamClocked;
+        bus.Call("com.freebsdx.Audio", static_cast<uint32_t>(AudioOpcode::OpenStream), {reinterpret_cast<const uint8_t*>(&r), sizeof(r)}, nullptr, std::move(fd));
+    }
     bus_ = &bus;
     XApplication::setTitle("Music Player");
     player_.on_next = [this](uint64_t id) { XApplication::post([this, id] { followed(id); }); };
@@ -1036,13 +1024,10 @@ void App::start(XBusClient& bus, const std::vector<std::string>& files) {
 }  // namespace
 
 int main(int argc, char* argv[]) {
-    // FBX_NO_AUDIO: tests keep time without touching the sound card.
-    const int dsp = std::getenv("FBX_NO_AUDIO") ? -1 : ::open("/dev/dsp", O_WRONLY | O_CLOEXEC);
-    if (dsp < 0) std::fprintf(stderr, "[MusicPlayer] /dev/dsp unavailable — audio disabled\n");
     store::open();
     std::vector<std::string> files;
     for (int i = 1; i < argc; ++i) if (argv[i][0] != '-') files.emplace_back(argv[i]);   // (xshell's "--open" isn't one)
-    static App app(dsp);                     // (its threads may outlast main's end)
+    static App app;                          // (its threads may outlast main's end)
     auto root = app.build();
     return XApplication::Run(root, "/tmp/freebsdx.sock", false, false, [files](XBusClient& bus) { app.start(bus, files); });
 }

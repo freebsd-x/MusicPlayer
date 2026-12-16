@@ -1,6 +1,7 @@
 #include "../src/library.h"
 #include "../src/player.h"
 #include "../src/queue.h"
+#include "../src/ring_out.h"
 
 #include <cmath>
 #include <cstdio>
@@ -9,6 +10,11 @@
 #include <filesystem>
 #include <fstream>
 #include <gtest/gtest.h>
+#include <atomic>
+#include <chrono>
+#include <sys/mman.h>
+#include <thread>
+#include <utility>
 #include <set>
 #include <unistd.h>
 
@@ -232,4 +238,43 @@ TEST(Player, SeeksAndSaysWhatItCant) {
     ASSERT_TRUE(soon([&] { return ends.load() == 2; }));
     p.stop();
     EXPECT_EQ(p.position(), 0u);
+}
+
+// A mixer of our own, as fast as it's told: what it reads is what was written, once, in order.
+TEST(RingOut, AllOfItIsHeardInOrder) {
+    music::RingOut out;
+    auto fd = out.open();
+    ASSERT_TRUE(fd);
+    auto* m = static_cast<uint8_t*>(::mmap(nullptr, music::RingOut::kBytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd.get(), 0));
+    ASSERT_NE(m, MAP_FAILED);
+    auto* h = reinterpret_cast<fbx::shared::AudioRingHeader*>(m);
+    auto* ring = reinterpret_cast<int16_t*>(m + sizeof(*h));
+    std::atomic<bool> stop{false};
+    std::vector<int16_t> heard;
+    std::thread mixer([&] {
+        for (uint64_t at = 0; !stop; at += 512) {
+            for (size_t i = 0; i < 512; ++i) {
+                int16_t& s = ring[(at + i) % music::RingOut::kSamples];
+                if (s) heard.push_back(std::exchange(s, 0));
+            }
+            __atomic_store_n(&h->played_samples, at + 512, __ATOMIC_RELEASE);
+            ::usleep(1000);
+        }
+    });
+    std::vector<int16_t> said(120'000);
+    for (size_t i = 0; i < said.size(); ++i) said[i] = static_cast<int16_t>(i % 30'000 + 1);
+    for (size_t at = 0; at < said.size(); at += 2000) out.write(&said[at], 1000);
+    EXPECT_GT(out.waitingMs(), 0u);
+    for (int i = 0; i < 500 && out.waitingMs() > 0; ++i) ::usleep(2000);
+    ::usleep(20'000);
+    stop = true;
+    mixer.join();
+    EXPECT_EQ(heard, said);
+    // Nobody plays it any more: time goes on.
+    const auto t = std::chrono::steady_clock::now();
+    for (int i = 0; i < 20; ++i) out.write(said.data(), 4410);
+    const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t).count();
+    EXPECT_GT(s, 1.0);
+    EXPECT_LT(s, 3.5);
+    ::munmap(m, music::RingOut::kBytes);
 }
