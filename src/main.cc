@@ -9,6 +9,7 @@
 //   Playback thread — FFmpeg decode loop; writes PCM to dsp_fd; sends
 //                     ReportState to compositor once per second and on track end.
 
+#include <xkit/app_settings.h>
 #include <xkit/application.h>
 #include <xkit/widget.h>
 #include <xkit/xbus_client.h>
@@ -415,6 +416,7 @@ int main(int argc, char* argv[]) {
             char buf[16];
             std::snprintf(buf, sizeof(buf), "Vol %.0f%%", v);
             vol_lbl->setText(buf);
+            AppSettings::save("volume", std::to_string(std::lround(v)));
         });
     vol_slider->setFixedSize(200.0f, 0.0f);
     vol_slider->setAccessibilityLabel("Volume");
@@ -454,6 +456,12 @@ int main(int argc, char* argv[]) {
         [=](XBusClient& xbus) mutable {
             XBusClient* xbus_ptr = &xbus;
             XApplication::setTitle("Music Player");
+            AppSettings::load("volume", [eng, vol_lbl, vol_slider](const std::string& kept) {
+                const int v = std::clamp(std::atoi(kept.c_str()), 0, 100);
+                eng->volume = static_cast<uint32_t>(v);
+                vol_slider->setValue(static_cast<float>(v));
+                vol_lbl->setText("Vol " + std::to_string(v) + "%");
+            });
 
             // ── rebuild_list ─────────────────────────────────────────────────
             *rebuild_list = [=]() {
