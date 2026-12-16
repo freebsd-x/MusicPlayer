@@ -196,8 +196,8 @@ static void playbackThread(int dsp_fd, std::shared_ptr<PlaybackEngine> eng,
 
         while (!done) {
             if (eng->quit.load())           { done = true; break; }
-            if (!eng->playing.load())       { usleep(5'000); continue; }
-            if (eng->skip.load() != 0)      { done = true; break; }
+            const bool paused = !eng->playing.load();
+            if (!paused && eng->skip.load() != 0) { done = true; break; }
 
             if (eng->seek_requested.exchange(false)) {
                 uint32_t target = eng->seek_target_ms.load();
@@ -208,6 +208,18 @@ static void playbackThread(int dsp_fd, std::shared_ptr<PlaybackEngine> eng,
                 av_seek_frame(fc, asi, ts, AVSEEK_FLAG_BACKWARD);
                 avcodec_flush_buffers(cc);
                 swr_init(swr);
+                eng->position_ms = target;   // (paused, nothing else would say it moved)
+                last_report = 0;
+            }
+            if (paused) {
+                if (last_report == 0 && xbus_ptr) {
+                    last_report = std::time(nullptr);
+                    const int at = cur_idx->load();
+                    if (at >= 0 && at < static_cast<int>(playlist->size()))
+                        reportState(*xbus_ptr, *eng, (*playlist)[static_cast<size_t>(at)]);
+                }
+                usleep(5'000);
+                continue;
             }
 
             int ret = av_read_frame(fc, pkt);
@@ -343,7 +355,8 @@ int main(int argc, char* argv[]) {
 
     auto seek_slider = std::make_shared<SliderWidget>(0.0f, 0.0f, 1000.0f,
         [eng](float v) {
-            eng->seek_target_ms  = static_cast<uint32_t>(v);
+            // The slider runs 0 to 1000 whatever the track's length.
+            eng->seek_target_ms  = static_cast<uint32_t>(double(v) / 1000.0 * eng->duration_ms.load());
             eng->seek_requested  = true;
         });
     seek_slider->setFixedSize(340.0f, 0.0f);
@@ -523,7 +536,7 @@ int main(int argc, char* argv[]) {
                 time_label->setText(fmtDuration(pos) + " / " + fmtDuration(dur));
 
                 if (dur > 0)
-                    seek_slider->setValue(static_cast<float>(pos));
+                    seek_slider->setValue(static_cast<float>(1000.0 * pos / dur));
             };
 
             // ── play_track ───────────────────────────────────────────────────
@@ -550,6 +563,7 @@ int main(int argc, char* argv[]) {
 
             // ── Transport callbacks ──────────────────────────────────────────
             *on_play = [=]() {
+                if (playlist->empty()) { if (*on_add) (*on_add)(); return; }   // nothing to play yet: choose it
                 eng->playing = !eng->playing.load();
                 if (*update_now_playing) (*update_now_playing)();
                 int idx = cur_idx->load();
@@ -608,9 +622,10 @@ int main(int argc, char* argv[]) {
                          rebuild_list, play_track]() {
                 while (!eng->quit.load()) {
                     usleep(500'000);
-                    if (*update_now_playing) (*update_now_playing)();
-
-                    if (eng->at_end.exchange(false)) {
+                    // The window belongs to the main thread: a click may be rebuilding it.
+                    XApplication::post([eng, cur_idx, playlist, update_now_playing, rebuild_list, play_track]() {
+                        if (*update_now_playing) (*update_now_playing)();
+                        if (!eng->at_end.exchange(false)) return;
                         int next = cur_idx->load() + 1;
                         if (next < static_cast<int>(playlist->size())) {
                             if (*play_track) (*play_track)(next);
@@ -619,7 +634,7 @@ int main(int argc, char* argv[]) {
                             if (*update_now_playing) (*update_now_playing)();
                             if (*rebuild_list)       (*rebuild_list)();
                         }
-                    }
+                    });
                 }
             }).detach();
 
