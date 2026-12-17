@@ -72,7 +72,7 @@ void open() {
     if (g_root < 0) { std::fprintf(stderr, "[MusicPlayer] can't open %s: %s\n", path.c_str(), std::strerror(errno)); return; }
     cap_rights_t rights;
     cap_rights_init(&rights, CAP_LOOKUP, CAP_CREATE, CAP_READ, CAP_WRITE, CAP_SEEK, CAP_FTRUNCATE, CAP_FSTAT, CAP_FCNTL, CAP_FSYNC,
-                    CAP_RENAMEAT_SOURCE, CAP_RENAMEAT_TARGET);
+                    CAP_RENAMEAT_SOURCE, CAP_RENAMEAT_TARGET, CAP_UNLINKAT);   // (UNLINKAT: over the one before)
     (void)cap_rights_limit(g_root, &rights);
 }
 
