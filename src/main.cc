@@ -14,6 +14,7 @@
 #include "queue.h"
 #include "ring_out.h"
 #include "store.h"
+#include "shared/icons.h"
 
 #include "shared/protocol.h"
 #include "xkit/app_settings.h"
@@ -406,7 +407,7 @@ void App::fill() {
     std::vector<ListRow> seen;
     const auto song = [&](const Song& s, bool is_now, bool by_album, uint32_t number = 0) {
         ListRow r;
-        r.text = (is_now ? "▶  " : number ? std::to_string(number) + ".  " : std::string{}) + s.title;
+        r.text = (is_now ? ICON_PLAY "  " : number ? std::to_string(number) + ".  " : std::string{}) + s.title;
         r.cells = {s.artist.empty() && !by_album ? "" : (s.artist != open_by_ || !by_album ? s.artist : std::string{})};
         if (!by_album) r.cells.push_back(s.album);
         r.cells.push_back(s.ms ? time(s.ms) : "");
@@ -453,7 +454,7 @@ void App::fill() {
             rows.push_back(std::move(row));
         }
         columns.clear();
-        why = find_.empty() ? "No playlists yet. Make one here, or with a song's menu: the right mouse button, or ⋯." : "";
+        why = find_.empty() ? "No playlists yet. Make one here, or with a song's menu: the right mouse button, or " ICON_MORE "." : "";
         break;
     case Show::Queue:
         for (size_t i = 0; i < queue_.items().size(); ++i) {
@@ -490,7 +491,7 @@ void App::fill() {
             rows.back().which = i;
             if (it == by_path.end()) { seen.back().dim = true; if (wide) seen.back().cells[0] = "Not in the music folder"; }
         }
-        why = "No songs in this playlist yet. Add some with a song's menu: the right mouse button, or ⋯.";
+        why = "No songs in this playlist yet. Add some with a song's menu: the right mouse button, or " ICON_MORE ".";
         break;
     }
     }
@@ -537,7 +538,7 @@ void App::showSong() {
     std::string sub = s ? s->artist : "";
     if (s && !s->album.empty()) sub += (sub.empty() ? "" : " — ") + s->album;
     sub_->setText(brief(sub, 46));
-    play_label_->setText(player_.playing() ? "⏸" : "▶");
+    play_label_->setText(player_.playing() ? ICON_PAUSE : ICON_PLAY);
     shuffle_->setBackgroundColor(queue_.shuffled() ? kChosen : kButton);
     shuffle_->setAccessibilityLabel(queue_.shuffled() ? "Shuffle is on" : "Shuffle is off");
     repeat_->setText(queue_.repeat() == Repeat::One ? "Repeat One" : queue_.repeat() == Repeat::All ? "Repeat All" : "Repeat");
@@ -564,7 +565,7 @@ void App::cover() {
     const uint64_t mine = ++cover_count_;
     const auto none = [this] {
         art_->clearChildren();
-        auto note = std::make_shared<TextWidget>("♪", 48.0f);
+        auto note = std::make_shared<TextWidget>(ICON_MUSIC, 48.0f);
         note->setColor(Color{0.45f, 0.48f, 0.65f, 1.0f});
         art_->addChild(note);
         XApplication::requestFrame();
@@ -821,7 +822,7 @@ std::shared_ptr<Widget> App::build() {
     heading_ = text("", 15, Color{0.92f, 0.93f, 1.00f, 1.0f});
     heading_->setFontWeight(600);
     const auto all = [this] { std::vector<Song> s; for (const auto& r : rows_) s.insert(s.end(), r.songs.begin(), r.songs.end()); return s; };
-    play_all_ = button("▶ Play All", [this, all] { if (queue_.shuffled()) { queue_.setShuffled(false); } playSongs(all(), 0); });
+    play_all_ = button(ICON_PLAY " Play All", [this, all] { if (queue_.shuffled()) { queue_.setShuffled(false); } playSongs(all(), 0); });
     shuffle_all_ = button("Shuffle All", [this, all] {
         auto s = all();
         if (s.empty()) return;
@@ -875,7 +876,7 @@ std::shared_ptr<Widget> App::build() {
     art_->setBorderRadius(8);
     art_->setMainAxisAlignment(MainAxisAlignment::Center);
     art_->setCrossAxisAlignment(CrossAxisAlignment::Center);
-    auto note = text("♪", 48, Color{0.45f, 0.48f, 0.65f, 1.0f});
+    auto note = text(ICON_MUSIC, 48, Color{0.45f, 0.48f, 0.65f, 1.0f});
     art_->addChild(note);
     title_ = text("No Track", 18, Color{0.92f, 0.93f, 1.00f, 1.0f});
     title_->setFontWeight(600);
@@ -891,7 +892,7 @@ std::shared_ptr<Widget> App::build() {
         b->setAccessibilityLabel(name);   // (the symbol says nothing to a screen reader)
         return b;
     };
-    play_label_ = text("▶", 18, kText);
+    play_label_ = text(ICON_PLAY, 18, kText);
     auto play = std::make_shared<ButtonWidget>(play_label_, [this] { if (queue_.song() || (folder_ && show_ == Show::Songs && !rows_.empty())) setPlaying(!player_.playing()); else openFiles(); });
     play->setPadding(10);
     play->setBackgroundColor(kButton);
@@ -899,8 +900,8 @@ std::shared_ptr<Widget> App::build() {
     play->setBorderRadius(8);
     play->setAccessibilityLabel("Play or pause");
     auto steps = std::make_shared<FlexRow>(std::vector<std::shared_ptr<Widget>>{
-        step("|◀", "Previous track", [this] { previous(); }), step("◀◀", "Back ten seconds", [this] { const uint32_t at = player_.position(); seek(at > 10000 ? at - 10000 : 0); }), play,
-        step("▶▶", "On ten seconds", [this] { seek(player_.position() + 10000); }), step("▶|", "Next track", [this] { next(); })});
+        step(ICON_SKIP_BACK, "Previous track", [this] { previous(); }), step(ICON_REWIND, "Back ten seconds", [this] { const uint32_t at = player_.position(); seek(at > 10000 ? at - 10000 : 0); }), play,
+        step(ICON_FORWARD, "On ten seconds", [this] { seek(player_.position() + 10000); }), step(ICON_SKIP_NEXT, "Next track", [this] { next(); })});
     steps->setGap(8);
     steps->setCrossAxisAlignment(CrossAxisAlignment::Center);
     shuffle_ = button("Shuffle", [this] { queue_.setShuffled(!queue_.shuffled()); queueChanged(); report(); });
