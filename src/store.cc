@@ -1,4 +1,5 @@
 #include "store.h"
+#include "shared/app_data.h"
 
 #include "library.h"
 #include "xkit/media_file.h"
@@ -65,8 +66,7 @@ std::string asItWas(std::string_view s) {
 }  // namespace
 
 void open() {
-    const char* home = std::getenv("HOME");
-    const std::string path = std::string(home ? home : "/tmp") + "/.freebsdx-music";
+    const std::string path = fbx::shared::appdata::data("com.freebsdx.musicplayer", "library");   // (was ~/.freebsdx-music)
     (void)::mkdir(path.c_str(), 0700);
     g_root = ::open(path.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (g_root < 0) { std::fprintf(stderr, "[MusicPlayer] can't open %s: %s\n", path.c_str(), std::strerror(errno)); return; }

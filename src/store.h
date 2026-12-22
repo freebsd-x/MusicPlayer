@@ -1,5 +1,5 @@
 #pragma once
-// What Music Player keeps, under ~/.freebsdx-music: what it read of the songs in the
+// What Music Player keeps, under its data folder (shared/app_data.h): what it read of the songs in the
 // music folder, the playlists, and what was playing. Opened before the sandbox starts.
 
 #include "queue.h"
