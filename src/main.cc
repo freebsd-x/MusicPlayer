@@ -19,6 +19,7 @@
 #include "shared/protocol.h"
 #include "xkit/app_settings.h"
 #include "xkit/application.h"
+#include "xkit/translator.h"
 #include "xkit/dialog.h"
 #include "xkit/file_dialog.h"
 #include "xkit/list_view.h"
@@ -62,7 +63,8 @@ std::string time(uint64_t ms) {
     const uint64_t s = ms / 1000;
     return s >= 3600 ? std::format("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) : std::format("{}:{:02}", s / 60, s % 60);
 }
-std::string count(size_t n, const char* what) { return std::to_string(n) + " " + what + (n == 1 ? "" : "s"); }
+// "3 songs", in the desktop's language.
+std::string count(size_t n, const char* what) { return fbx::xkit::trf(std::string("{0} ") + what + (n == 1 ? "" : "s"), {std::to_string(n)}); }
 std::string brief(const std::string& s, size_t most) {
     size_t n = 0, chars = 0;
     for (; n < s.size(); ++n) if ((static_cast<unsigned char>(s[n]) & 0xC0) != 0x80 && chars++ == most) break;
@@ -117,7 +119,7 @@ private:
     void showSong();
     void showTime();
     void cover();
-    void say(const std::string& s) { info_->setText(s); said_until_ = Clock::now() + std::chrono::seconds(5); XApplication::requestFrame(); }
+    void say(const std::string& s) { info_->setText(fbx::xkit::tr(s)); said_until_ = Clock::now() + std::chrono::seconds(5); XApplication::requestFrame(); }
     void tick();
     bool key(const InputMessage& m);
 
@@ -225,11 +227,11 @@ void App::cantPlay(uint64_t id) {
     const std::string name = queue_.items()[*i].song.title;
     queue_.go(*i);
     showSong();
-    say("Can't play “" + brief(name, 40) + "”.");
+    say(fbx::xkit::trf("Can't play “{0}”.", {brief(name, 40)}));
     // On to the one after, unless none of them can be.
     const auto n = queue_.next(false);
     if (n && *n != *i && ++failed_ < static_cast<int>(std::min<size_t>(queue_.items().size(), 20))) playAt(*n);
-    else { sub_->setText("Can't play this file"); fill(); report(); }
+    else { sub_->setText(fbx::xkit::tr("Can't play this file")); fill(); report(); }
 }
 
 void App::ended() {
@@ -259,7 +261,7 @@ void App::setVolume(int percent, bool keep) {
     volume_ = std::clamp(percent, 0, 100);
     player_.setVolume(static_cast<uint32_t>(volume_));
     volume_slider_->setValue(static_cast<float>(volume_));
-    volume_label_->setText("Vol " + std::to_string(volume_) + "%");
+    volume_label_->setText(fbx::xkit::trf("Vol {0}%", {std::to_string(volume_)}));
     if (keep) AppSettings::save("volume", std::to_string(volume_));
 }
 
@@ -342,7 +344,7 @@ void App::scanFolder() {
         auto found = std::make_shared<std::vector<Song>>(scan(dir.get(), known, stop_, [&](size_t done, size_t all) {
             XApplication::post([this, mine, done, all] {
                 if (mine != scans_ || Clock::now() < said_until_) return;
-                info_->setText(std::format("Reading the songs… {} of {}", done, all));
+                info_->setText(fbx::xkit::trf("Reading the songs… {0} of {1}", {std::to_string(done), std::to_string(all)}));
                 XApplication::requestFrame();
             });
         }));
@@ -364,7 +366,7 @@ void App::scanFolder() {
 void App::openOne(UniqueFd fd, const std::string& path, bool play) {
     Song s;
     s.path = path;
-    if (!readTags(fd.get(), s)) { say("“" + s.title + "” has no sound in it that can be played."); return; }
+    if (!readTags(fd.get(), s)) { say(fbx::xkit::trf("“{0}” has no sound in it that can be played.", {s.title})); return; }
     s.file = std::make_shared<UniqueFd>(std::move(fd));
     const size_t at = queue_.items().size();
     queue_.add({std::move(s)});
@@ -373,9 +375,9 @@ void App::openOne(UniqueFd fd, const std::string& path, bool play) {
 }
 
 void App::openFiles() {
-    XFileDialog::pickToOpen(*bus_, "Open Music", "", [this](XFileDialog::Picked p) {
+    XFileDialog::pickToOpen(*bus_, fbx::xkit::tr("Open Music"), "", [this](XFileDialog::Picked p) {
         if (p.cancelled) return;
-        if (!p.fd) { say("Couldn't open that file: " + p.error); return; }
+        if (!p.fd) { say(fbx::xkit::trf("Couldn't open that file: {0}", {p.error})); return; }
         const bool idle = !player_.playing();
         openOne(std::move(p.fd), p.path, idle);
         if (!idle) say("It's at the end of the queue.");
@@ -439,7 +441,7 @@ void App::fill() {
         if (wide) columns = {{190, false}, {80, true}}; else columns = {{80, true}};
         break;
     case Show::Artists:
-        for (const auto& g : artists_) if (find_.empty() || matches(Song{.artist = g.name}, find_)) group(g, g.name.empty() ? kNoArtist : g.name, "");
+        for (const auto& g : artists_) if (find_.empty() || matches(Song{.artist = g.name}, find_)) group(g, g.name.empty() ? fbx::xkit::tr(kNoArtist) : g.name, "");
         if (wide) columns = {{20, false}, {80, true}}; else columns = {{80, true}};
         break;
     case Show::Playlists:
@@ -454,7 +456,7 @@ void App::fill() {
             rows.push_back(std::move(row));
         }
         columns.clear();
-        why = find_.empty() ? "No playlists yet. Make one here, or with a song's menu: the right mouse button, or " ICON_MORE "." : "";
+        why = find_.empty() ? fbx::xkit::trf("No playlists yet. Make one here, or with a song's menu: the right mouse button, or {0}.", {ICON_MORE}) : "";
         break;
     case Show::Queue:
         for (size_t i = 0; i < queue_.items().size(); ++i) {
@@ -471,7 +473,7 @@ void App::fill() {
         if (wide) columns = {{190, false}, {56, true}};
         break;
     case Show::Artist:
-        heading = open_name_.empty() ? kNoArtist : open_name_;
+        heading = open_name_.empty() ? fbx::xkit::tr(kNoArtist) : open_name_;
         for (const auto& g : artists_) if (g.name == open_name_) for (const size_t i : g.songs) if (find_.empty() || matches(songs_[i], find_)) song(songs_[i], songs_[i].path == now && !now.empty(), false);
         break;
     case Show::Playlist: {
@@ -491,7 +493,7 @@ void App::fill() {
             rows.back().which = i;
             if (it == by_path.end()) { seen.back().dim = true; if (wide) seen.back().cells[0] = "Not in the music folder"; }
         }
-        why = "No songs in this playlist yet. Add some with a song's menu: the right mouse button, or " ICON_MORE ".";
+        why = fbx::xkit::trf("No songs in this playlist yet. Add some with a song's menu: the right mouse button, or {0}.", {ICON_MORE});
         break;
     }
     }
@@ -512,8 +514,8 @@ void App::fill() {
     const bool inside = show_ > Show::Queue, of_library = show_ != Show::Queue && show_ != Show::Playlists && show_ != Show::Playlist;
     const bool no_folder = !folder_ && (of_library || (show_ == Show::Playlists && lists_.empty()));
     if (no_folder) why = problem_.empty() ? "Choose the folder your music is in, and all its songs are here. This app may then read that folder, and change nothing in it." : problem_;
-    else if (of_library && rows_.empty()) why = !find_.empty() ? "" : scanning_ ? "Reading the songs…" : show_ == Show::Albums ? "No song here says which album it's on." : "No music in " + folder_name_ + ".";
-    if (rows_.empty() && !find_.empty()) why = "Nothing here with “" + brief(find_, 30) + "”.";
+    else if (of_library && rows_.empty()) why = !find_.empty() ? "" : scanning_ ? "Reading the songs…" : show_ == Show::Albums ? "No song here says which album it's on." : fbx::xkit::trf("No music in {0}.", {folder_name_});
+    if (rows_.empty() && !find_.empty()) why = fbx::xkit::trf("Nothing here with “{0}”.", {brief(find_, 30)});
 
     head_->clearChildren();
     if (inside) { head_->addChild(back_); heading_->setText(brief(heading, wide ? 40 : 20)); head_->addChild(heading_); }
@@ -522,7 +524,7 @@ void App::fill() {
     if (show_ == Show::Queue && !rows_.empty()) head_->addChild(clear_);
     middle_->clearChildren();
     if (rows_.empty()) {
-        empty_->setText(why);
+        empty_->setText(fbx::xkit::tr(why));
         middle_->addChild(empty_);
         if (no_folder) middle_->addChild(choose_);
     } else middle_->addChild(scroll_);
@@ -534,17 +536,17 @@ void App::fill() {
 
 void App::showSong() {
     const Song* s = queue_.song();
-    title_->setText(s ? brief(s->title, 34) : "No Track");
+    title_->setText(s ? brief(s->title, 34) : fbx::xkit::tr("No Track"));
     std::string sub = s ? s->artist : "";
     if (s && !s->album.empty()) sub += (sub.empty() ? "" : " — ") + s->album;
     sub_->setText(brief(sub, 46));
     play_label_->setText(player_.playing() ? ICON_PAUSE : ICON_PLAY);
     shuffle_->setBackgroundColor(queue_.shuffled() ? kChosen : kButton);
-    shuffle_->setAccessibilityLabel(queue_.shuffled() ? "Shuffle is on" : "Shuffle is off");
-    repeat_->setText(queue_.repeat() == Repeat::One ? "Repeat One" : queue_.repeat() == Repeat::All ? "Repeat All" : "Repeat");
+    shuffle_->setAccessibilityLabel(fbx::xkit::tr(queue_.shuffled() ? "Shuffle is on" : "Shuffle is off"));
+    repeat_->setText(fbx::xkit::tr(queue_.repeat() == Repeat::One ? "Repeat One" : queue_.repeat() == Repeat::All ? "Repeat All" : "Repeat"));
     repeat_->setBackgroundColor(queue_.repeat() == Repeat::Off ? kButton : kChosen);
-    repeat_->setAccessibilityLabel(queue_.repeat() == Repeat::One ? "Repeating this song" : queue_.repeat() == Repeat::All ? "Repeating all of them" : "Repeat is off");
-    XApplication::setTitle(s && player_.playing() ? s->title : "Music Player");
+    repeat_->setAccessibilityLabel(fbx::xkit::tr(queue_.repeat() == Repeat::One ? "Repeating this song" : queue_.repeat() == Repeat::All ? "Repeating all of them" : "Repeat is off"));
+    XApplication::setTitle(s && player_.playing() ? s->title : fbx::xkit::tr("Music Player"));
     showTime();
     cover();
 }
@@ -639,7 +641,7 @@ void App::menu(size_t row, float x, float y) {
     if (!songs.empty()) {
         m.push_back({"Play", [this, songs, row, whole] { if (whole || list_->picked(row)) playSongs(songs, 0); else list_->open(row); }});
         m.push_back({"Play Next", [this, songs] { queue_.playNext(songs); queueChanged(); say(songs.size() == 1 ? "It's next." : "They're next."); }});
-        if (!in_queue) m.push_back({"Add to Queue", [this, songs] { queue_.add(songs); queueChanged(); say(count(songs.size(), "song") + " added to the queue."); }});
+        if (!in_queue) m.push_back({"Add to Queue", [this, songs] { queue_.add(songs); queueChanged(); say(fbx::xkit::trf("{0} added to the queue.", {count(songs.size(), "song")})); }});
         m.push_back({"Add to Playlist…", [this, songs, x, y] { addTo(x, y, songs); }});
     }
     if (one) {
@@ -660,7 +662,7 @@ void App::menu(size_t row, float x, float y) {
         if (!m.empty()) m.push_back(MenuItem::sep());
         m.push_back({"Rename…", [this, which] { askName("Rename Playlist", lists_[which].name, "Rename", [this, which](const std::string& n) { if (which < lists_.size()) lists_[which].name = n; keepLists(); fill(); }); }});
         m.push_back({"Delete…", [this, which] {
-            Dialog::confirm("Delete “" + brief(lists_[which].name, 40) + "”?", "The songs in it stay where they are.", "Delete", [this, which] {
+            Dialog::confirm(fbx::xkit::trf("Delete “{0}”?", {brief(lists_[which].name, 40)}), "The songs in it stay where they are.", "Delete", [this, which] {
                 if (which < lists_.size()) lists_.erase(lists_.begin() + static_cast<std::ptrdiff_t>(which));
                 keepLists();
                 fill();
@@ -681,7 +683,7 @@ void App::addTo(float x, float y, std::vector<Song> songs) {
             lists_[i].songs.insert(lists_[i].songs.end(), paths.begin(), paths.end());
             keepLists();
             fill();
-            say(count(paths.size(), "song") + " added to “" + brief(lists_[i].name, 30) + "”.");
+            say(fbx::xkit::trf("{0} added to “{1}”.", {count(paths.size(), "song"), brief(lists_[i].name, 30)}));
         }});
     if (!m.empty()) m.push_back(MenuItem::sep());
     m.push_back({"New Playlist…", [this, paths] {
@@ -689,7 +691,7 @@ void App::addTo(float x, float y, std::vector<Song> songs) {
             lists_.push_back({n, paths});
             keepLists();
             fill();
-            say(count(paths.size(), "song") + " in “" + brief(n, 30) + "”.");
+            say(fbx::xkit::trf("{0} in “{1}”.", {count(paths.size(), "song"), brief(n, 30)}));
         });
     }});
     // (Once the menu this came from is gone.)
@@ -699,16 +701,16 @@ void App::addTo(float x, float y, std::vector<Song> songs) {
 void App::askName(const std::string& title, const std::string& name, const std::string& ok, std::function<void(const std::string&)> then) {
     auto field = std::make_shared<TextInputWidget>(name);
     field->setFixedSize(340, 40);
-    field->setPlaceholder("Its name");
-    field->setAccessibilityLabel("Name");
+    field->setPlaceholder(fbx::xkit::tr("Its name"));
+    field->setAccessibilityLabel(fbx::xkit::tr("Name"));
     field->setAutofocus(true);
     const auto gone = [this] { if (card_) OverlayManager::instance().dismiss(std::exchange(card_, 0)); XApplication::requestFrame(); };
     const auto done = [field, then, gone] { const std::string s = field->text(); if (s.find_first_not_of(' ') == std::string::npos) return; gone(); then(s); };
     field->setOnSubmit([done](const std::string&) { done(); });
     auto space = std::make_shared<Spacer>(0, 0, true);
-    auto yes = std::make_shared<ButtonWidget>(ok, done);
+    auto yes = std::make_shared<ButtonWidget>(fbx::xkit::tr(ok), done);
     yes->setBackgroundColor(ThemeManager::getInstance().getCurrentTheme().accent);
-    auto buttons = std::make_shared<FlexRow>(std::vector<std::shared_ptr<Widget>>{space, std::make_shared<ButtonWidget>("Cancel", gone), yes});
+    auto buttons = std::make_shared<FlexRow>(std::vector<std::shared_ptr<Widget>>{space, std::make_shared<ButtonWidget>(fbx::xkit::tr("Cancel"), gone), yes});
     buttons->setGap(8);
     auto c = std::make_shared<FlexColumn>(std::vector<std::shared_ptr<Widget>>{std::make_shared<TextWidget>(title, 16.0f), field, buttons});
     c->setGap(12);
@@ -787,9 +789,9 @@ bool App::key(const InputMessage& m) {
 // ── The window ──────────────────────────────────────────────────────────────────
 
 std::shared_ptr<Widget> App::build() {
-    const auto text = [](const char* s, float size, Color c) { auto t = std::make_shared<TextWidget>(s, size); t->setColor(c); return t; };
+    const auto text = [](const char* s, float size, Color c) { auto t = std::make_shared<TextWidget>(fbx::xkit::tr(s), size); t->setColor(c); return t; };
     const auto button = [](const char* s, std::function<void()> f, float size = 12) {
-        auto b = std::make_shared<ButtonWidget>(s, std::move(f));
+        auto b = std::make_shared<ButtonWidget>(fbx::xkit::tr(s), std::move(f));
         b->setFontSize(size);
         b->setPadding(9);
         b->setBackgroundColor(kButton);
@@ -799,11 +801,11 @@ std::shared_ptr<Widget> App::build() {
     };
 
     // The library
-    tabs_ = std::make_shared<SegmentedControlWidget>(std::vector<std::string>{"Songs", "Albums", "Artists", "Playlists", "Queue"}, 0, [this](int i) { show(static_cast<Show>(i)); }, 78.0f);
+    tabs_ = std::make_shared<SegmentedControlWidget>(std::vector<std::string>{fbx::xkit::tr("Songs"), fbx::xkit::tr("Albums"), fbx::xkit::tr("Artists"), fbx::xkit::tr("Playlists"), fbx::xkit::tr("Queue")}, 0, [this](int i) { show(static_cast<Show>(i)); }, 78.0f);
     auto tabs = std::make_shared<FlexRow>(std::vector<std::shared_ptr<Widget>>{tabs_});
     search_ = std::make_shared<TextInputWidget>();
-    search_->setPlaceholder("Find in what's shown");
-    search_->setAccessibilityLabel("Find");
+    search_->setPlaceholder(fbx::xkit::tr("Find in what's shown"));
+    search_->setAccessibilityLabel(fbx::xkit::tr("Find"));
     search_->setFontSize(13);
     search_->setFixedSize(0, 34);
     search_->setFlexGrow(1);
@@ -814,7 +816,7 @@ std::shared_ptr<Widget> App::build() {
     search_->setOnChanged([this](const std::string& s) { find_ = s; fill(); });
     auto open = button("Open…", [this] { openFiles(); });
     auto folder = button("Folder…", [this] { choose_->onPressed()(); });
-    folder->setAccessibilityLabel("Choose the music folder");
+    folder->setAccessibilityLabel(fbx::xkit::tr("Choose the music folder"));
     auto tools = std::make_shared<FlexRow>(std::vector<std::shared_ptr<Widget>>{search_, open, folder});
     tools->setGap(8);
     tools->setCrossAxisAlignment(CrossAxisAlignment::Center);
@@ -838,7 +840,7 @@ std::shared_ptr<Widget> App::build() {
     choose_ = button("Choose Folder…", [this] { if (bus_) MediaFolder::choose(*bus_, [this](MediaFolder::Got g) { haveFolder(std::move(g), true); }); }, 13);
 
     list_ = std::make_shared<ListViewWidget>();
-    list_->setAccessibilityLabel("Music");
+    list_->setAccessibilityLabel(fbx::xkit::tr("Music"));
     list_->setOnMenu([this](size_t r, float x, float y) { menu(r, x, y); });
     list_->setOnOpen([this](size_t r) {
         if (r >= rows_.size()) return;
@@ -884,12 +886,12 @@ std::shared_ptr<Widget> App::build() {
     time_ = text("0:00 / 0:00", 11, kSoft);
     seek_ = std::make_shared<SliderWidget>(0.0f, 0.0f, 1000.0f, [this](float v) { seek(static_cast<uint32_t>(static_cast<double>(v) / 1000.0 * length())); });
     seek_->setFixedSize(300, 0);
-    seek_->setAccessibilityLabel("Position");
+    seek_->setAccessibilityLabel(fbx::xkit::tr("Position"));
     const auto step = [&](const char* s, const char* name, std::function<void()> f) {
         auto b = button(s, std::move(f), 18);
         b->setPadding(10);
         b->setFixedSize(44, 44);
-        b->setAccessibilityLabel(name);   // (the symbol says nothing to a screen reader)
+        b->setAccessibilityLabel(fbx::xkit::tr(name));   // (the symbol says nothing to a screen reader)
         return b;
     };
     play_label_ = text(ICON_PLAY, 18, kText);
@@ -898,7 +900,7 @@ std::shared_ptr<Widget> App::build() {
     play->setBackgroundColor(kButton);
     play->setFixedSize(44, 44);
     play->setBorderRadius(8);
-    play->setAccessibilityLabel("Play or pause");
+    play->setAccessibilityLabel(fbx::xkit::tr("Play or pause"));
     auto steps = std::make_shared<FlexRow>(std::vector<std::shared_ptr<Widget>>{
         step(ICON_SKIP_BACK, "Previous track", [this] { previous(); }), step(ICON_REWIND, "Back ten seconds", [this] { const uint32_t at = player_.position(); seek(at > 10000 ? at - 10000 : 0); }), play,
         step(ICON_FORWARD, "On ten seconds", [this] { seek(player_.position() + 10000); }), step(ICON_SKIP_NEXT, "Next track", [this] { next(); })});
@@ -912,7 +914,7 @@ std::shared_ptr<Widget> App::build() {
     volume_label_->setFixedSize(55, 0);
     volume_slider_ = std::make_shared<SliderWidget>(80.0f, 0.0f, 100.0f, [this](float v) { setVolume(static_cast<int>(std::lround(v)), true); });
     volume_slider_->setFixedSize(200, 0);
-    volume_slider_->setAccessibilityLabel("Volume");
+    volume_slider_->setAccessibilityLabel(fbx::xkit::tr("Volume"));
     auto loud = std::make_shared<FlexRow>(std::vector<std::shared_ptr<Widget>>{volume_label_, volume_slider_});
     loud->setGap(8);
     loud->setCrossAxisAlignment(CrossAxisAlignment::Center);
@@ -960,7 +962,7 @@ void App::start(XBusClient& bus, const std::vector<std::string>& files) {
         bus.Call("com.freebsdx.Audio", static_cast<uint32_t>(AudioOpcode::OpenStream), {reinterpret_cast<const uint8_t*>(&r), sizeof(r)}, nullptr, std::move(fd));
     }
     bus_ = &bus;
-    XApplication::setTitle("Music Player");
+    XApplication::setTitle(fbx::xkit::tr("Music Player"));
     player_.on_next = [this](uint64_t id) { XApplication::post([this, id] { followed(id); }); };
     player_.on_end = [this] { XApplication::post([this] { if (!player_.playing()) ended(); }); };
     player_.on_failed = [this](uint64_t id) { XApplication::post([this, id] { cantPlay(id); }); };
@@ -979,14 +981,14 @@ void App::start(XBusClient& bus, const std::vector<std::string>& files) {
         for (const auto& f : files) {
             UniqueFd fd(::open(f.c_str(), O_RDONLY | O_CLOEXEC));
             if (fd) openOne(std::move(fd), f, std::exchange(first, false));
-            else say("Couldn't open " + f.substr(f.rfind('/') + 1));
+            else say(fbx::xkit::trf("Couldn't open {0}", {f.substr(f.rfind('/') + 1)}));
         }
         show(Show::Queue);
     }
     MediaFolder::open(bus, [this](MediaFolder::Got g) { haveFolder(std::move(g), false); });
 
     bus.OnBroadcast([this](const XBusMessage& m) {
-        if (MediaFolder::isRevoked(m)) { lostFolder(); problem_ = "The music folder was taken back in Settings. Choose one again to see your songs here."; fill(); return; }
+        if (MediaFolder::isRevoked(m)) { lostFolder(); problem_ = fbx::xkit::tr("The music folder was taken back in Settings. Choose one again to see your songs here."); fill(); return; }
         if (std::strcmp(m.service_name_, "com.freebsdx.MediaPlayer") != 0) return;
         using Op = MediaPlayerOpcode;
         const auto op = static_cast<Op>(m.opcode_);
