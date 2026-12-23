@@ -158,6 +158,7 @@ private:
     size_t open_list_ = 0;
     std::vector<Row> rows_;
     int width_ = 0;
+    int art_size_ = 220;   // (the cover's side, smaller in a short window)
 
     std::shared_ptr<SegmentedControlWidget> tabs_;
     std::shared_ptr<TextInputWidget> search_;
@@ -860,6 +861,7 @@ std::shared_ptr<Widget> App::build() {
     scroll_->setFlexGrow(1);
     empty_ = text("", 13, kSoft);
     empty_->setPadding(12);
+    empty_->setWrap(true);   // (a sentence: on more lines when the column is narrow)
     middle_ = std::make_shared<FlexColumn>();
     middle_->setGap(8);
     middle_->setFlexGrow(1);
@@ -885,7 +887,7 @@ std::shared_ptr<Widget> App::build() {
     sub_ = text("", 12, kSoft);
     time_ = text("0:00 / 0:00", 11, kSoft);
     seek_ = std::make_shared<SliderWidget>(0.0f, 0.0f, 1000.0f, [this](float v) { seek(static_cast<uint32_t>(static_cast<double>(v) / 1000.0 * length())); });
-    seek_->setFixedSize(300, 0);
+    seek_->setFixedSize(252, 0);   // (as wide as the five buttons under it)
     seek_->setAccessibilityLabel(fbx::xkit::tr("Position"));
     const auto step = [&](const char* s, const char* name, std::function<void()> f) {
         auto b = button(s, std::move(f), 18);
@@ -934,9 +936,21 @@ std::shared_ptr<Widget> App::build() {
     XApplication::setOnFrame([this] {
         int w = 0, h = 0;
         XApplication::windowSize(w, h);
-        const int side = std::max(std::min(430, w), w - 400);
+        // The library, and the rest for what's playing: at least the 252 its slider and
+        // five buttons take, and its sides (at 200% the window is narrow, and the last
+        // button was cut off); there the sides are narrower, and the library keeps the
+        // room its tabs need.
+        const int side = std::max(200, std::max(std::min(430, w - 284), w - 400));
+        // The cover, smaller in a short window: below it are the name, the slider, the
+        // buttons and the volume, ~320 high (at 200% the volume was cut off below).
+        const int art = std::clamp(h - 320, 96, 220);
+        if (art != art_size_) {
+            art_size_ = art;
+            art_->setFixedSize(static_cast<float>(art), static_cast<float>(art));
+        }
         if (side == width_) return;
         width_ = side;
+        now_->setPadding(w - side < 300 ? 16.0f : 24.0f);
         library_->setFixedSize(static_cast<float>(side), 0);
         fill();                              // (other columns, maybe)
     });
