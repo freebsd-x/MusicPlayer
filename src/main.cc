@@ -56,7 +56,7 @@ using Clock = std::chrono::steady_clock;
 
 namespace {
 
-constexpr Color kText{0.88f, 0.90f, 1.00f, 1.0f}, kSoft{0.64f, 0.67f, 0.79f, 1.0f}, kButton{0.18f, 0.20f, 0.30f, 1.0f}, kChosen{0.22f, 0.36f, 0.66f, 1.0f};
+constexpr ThemeRole kText = ThemeRole::Text, kSoft = ThemeRole::TextSecondary, kButton = ThemeRole::SurfaceRaised, kChosen = ThemeRole::AccentSubtle;
 constexpr const char* kNoArtist = "Unknown Artist";
 
 std::string time(uint64_t ms) {
@@ -569,7 +569,7 @@ void App::cover() {
     const auto none = [this] {
         art_->clearChildren();
         auto note = std::make_shared<TextWidget>(ICON_MUSIC, 48.0f);
-        note->setColor(Color{0.45f, 0.48f, 0.65f, 1.0f});
+        note->setColor(ThemeRole::TextSecondary);
         art_->addChild(note);
         XApplication::requestFrame();
     };
@@ -710,14 +710,15 @@ void App::askName(const std::string& title, const std::string& name, const std::
     field->setOnSubmit([done](const std::string&) { done(); });
     auto space = std::make_shared<Spacer>(0, 0, true);
     auto yes = std::make_shared<ButtonWidget>(fbx::xkit::tr(ok), done);
-    yes->setBackgroundColor(ThemeManager::getInstance().getCurrentTheme().accent);
+    yes->setBackgroundColor(ThemeRole::AccentFill);
     auto buttons = std::make_shared<FlexRow>(std::vector<std::shared_ptr<Widget>>{space, std::make_shared<ButtonWidget>(fbx::xkit::tr("Cancel"), gone), yes});
     buttons->setGap(8);
-    auto c = std::make_shared<FlexColumn>(std::vector<std::shared_ptr<Widget>>{std::make_shared<TextWidget>(title, 16.0f), field, buttons});
+    auto c = std::make_shared<FlexColumn>(std::vector<std::shared_ptr<Widget>>{std::make_shared<TextWidget>(title, textSize(TextRole::Subtitle)), field, buttons});
     c->setGap(12);
     c->setPadding(20);
-    c->setBackgroundColor(ThemeManager::getInstance().getCurrentTheme().surface);
-    c->setBorderRadius(12);
+    c->setBackgroundColor(ThemeRole::SurfaceRaised);
+    c->setRaised(true);
+    c->setBorderRadius(radius::card);
     c->setCrossAxisAlignment(CrossAxisAlignment::Stretch);
     // (After the menu it was asked from.)
     XApplication::post([this, c] {
@@ -790,14 +791,14 @@ bool App::key(const InputMessage& m) {
 // ── The window ──────────────────────────────────────────────────────────────────
 
 std::shared_ptr<Widget> App::build() {
-    const auto text = [](const char* s, float size, Color c) { auto t = std::make_shared<TextWidget>(fbx::xkit::tr(s), size); t->setColor(c); return t; };
-    const auto button = [](const char* s, std::function<void()> f, float size = 12) {
+    const auto text = [](const char* s, float size, ThemeRole c) { auto t = std::make_shared<TextWidget>(fbx::xkit::tr(s), size); t->setColor(c); return t; };
+    const auto button = [](const char* s, std::function<void()> f, float size = textSize(TextRole::Body)) {
         auto b = std::make_shared<ButtonWidget>(fbx::xkit::tr(s), std::move(f));
         b->setFontSize(size);
         b->setPadding(9);
         b->setBackgroundColor(kButton);
         b->setColor(kText);
-        b->setBorderRadius(8);
+        b->setBorderRadius(radius::control);
         return b;
     };
 
@@ -807,13 +808,13 @@ std::shared_ptr<Widget> App::build() {
     search_ = std::make_shared<TextInputWidget>();
     search_->setPlaceholder(fbx::xkit::tr("Find in what's shown"));
     search_->setAccessibilityLabel(fbx::xkit::tr("Find"));
-    search_->setFontSize(13);
+    search_->setFontSize(textSize(TextRole::Body));
     search_->setFixedSize(0, 34);
     search_->setFlexGrow(1);
     search_->setPadding(8);
     search_->setCrossAxisAlignment(CrossAxisAlignment::Center);
-    search_->setBackgroundColor(Color{0.15f, 0.17f, 0.25f, 1.0f});
-    search_->setBorderRadius(8);
+    search_->setBackgroundColor(ThemeRole::Background);   // a field, set into the library
+    search_->setBorderRadius(radius::control);
     search_->setOnChanged([this](const std::string& s) { find_ = s; fill(); });
     auto open = button("Open…", [this] { openFiles(); });
     auto folder = button("Folder…", [this] { choose_->onPressed()(); });
@@ -822,7 +823,7 @@ std::shared_ptr<Widget> App::build() {
     tools->setGap(8);
     tools->setCrossAxisAlignment(CrossAxisAlignment::Center);
     back_ = button("‹ Back", [this] { show(static_cast<Show>(static_cast<int>(show_) - 4)); });
-    heading_ = text("", 15, Color{0.92f, 0.93f, 1.00f, 1.0f});
+    heading_ = text("", textSize(TextRole::Subtitle), kText);
     heading_->setFontWeight(600);
     const auto all = [this] { std::vector<Song> s; for (const auto& r : rows_) s.insert(s.end(), r.songs.begin(), r.songs.end()); return s; };
     play_all_ = button(ICON_PLAY " Play All", [this, all] { if (queue_.shuffled()) { queue_.setShuffled(false); } playSongs(all(), 0); });
@@ -859,49 +860,49 @@ std::shared_ptr<Widget> App::build() {
     });
     scroll_ = std::make_shared<ScrollViewWidget>(list_);
     scroll_->setFlexGrow(1);
-    empty_ = text("", 13, kSoft);
+    empty_ = text("", textSize(TextRole::Body), kSoft);
     empty_->setPadding(12);
     empty_->setWrap(true);   // (a sentence: on more lines when the column is narrow)
     middle_ = std::make_shared<FlexColumn>();
     middle_->setGap(8);
     middle_->setFlexGrow(1);
     middle_->setCrossAxisAlignment(CrossAxisAlignment::Stretch);
-    info_ = text("", 11, kSoft);
+    info_ = text("", textSize(TextRole::Caption), kSoft);
     library_ = std::make_shared<FlexColumn>(std::vector<std::shared_ptr<Widget>>{tabs, tools, head_, middle_, info_});
     library_->setGap(10);
     library_->setPadding(14);
     library_->setCrossAxisAlignment(CrossAxisAlignment::Stretch);
-    library_->setBackgroundColor(Color{0.10f, 0.11f, 0.16f, 1.0f});
+    library_->setBackgroundColor(ThemeRole::Surface);
 
     // What's playing
     art_ = std::make_shared<FlexRow>();
     art_->setFixedSize(220, 220);
     art_->setBackgroundColor(kButton);
-    art_->setBorderRadius(8);
+    art_->setBorderRadius(radius::control);
     art_->setMainAxisAlignment(MainAxisAlignment::Center);
     art_->setCrossAxisAlignment(CrossAxisAlignment::Center);
-    auto note = text(ICON_MUSIC, 48, Color{0.45f, 0.48f, 0.65f, 1.0f});
+    auto note = text(ICON_MUSIC, 48, kSoft);
     art_->addChild(note);
-    title_ = text("No Track", 18, Color{0.92f, 0.93f, 1.00f, 1.0f});
+    title_ = text("No Track", textSize(TextRole::Title), kText);
     title_->setFontWeight(600);
-    sub_ = text("", 12, kSoft);
-    time_ = text("0:00 / 0:00", 11, kSoft);
+    sub_ = text("", textSize(TextRole::Body), kSoft);
+    time_ = text("0:00 / 0:00", textSize(TextRole::Caption), kSoft);
     seek_ = std::make_shared<SliderWidget>(0.0f, 0.0f, 1000.0f, [this](float v) { seek(static_cast<uint32_t>(static_cast<double>(v) / 1000.0 * length())); });
     seek_->setFixedSize(252, 0);   // (as wide as the five buttons under it)
     seek_->setAccessibilityLabel(fbx::xkit::tr("Position"));
     const auto step = [&](const char* s, const char* name, std::function<void()> f) {
-        auto b = button(s, std::move(f), 18);
+        auto b = button(s, std::move(f), textSize(TextRole::Title));
         b->setPadding(10);
         b->setFixedSize(44, 44);
         b->setAccessibilityLabel(fbx::xkit::tr(name));   // (the symbol says nothing to a screen reader)
         return b;
     };
-    play_label_ = text(ICON_PLAY, 18, kText);
+    play_label_ = text(ICON_PLAY, textSize(TextRole::Title), kText);
     auto play = std::make_shared<ButtonWidget>(play_label_, [this] { if (queue_.song() || (folder_ && show_ == Show::Songs && !rows_.empty())) setPlaying(!player_.playing()); else openFiles(); });
     play->setPadding(10);
     play->setBackgroundColor(kButton);
     play->setFixedSize(44, 44);
-    play->setBorderRadius(8);
+    play->setBorderRadius(radius::control);
     play->setAccessibilityLabel(fbx::xkit::tr("Play or pause"));
     auto steps = std::make_shared<FlexRow>(std::vector<std::shared_ptr<Widget>>{
         step(ICON_SKIP_BACK, "Previous track", [this] { previous(); }), step(ICON_REWIND, "Back ten seconds", [this] { const uint32_t at = player_.position(); seek(at > 10000 ? at - 10000 : 0); }), play,
@@ -912,7 +913,7 @@ std::shared_ptr<Widget> App::build() {
     repeat_ = button("Repeat", [this] { queue_.setRepeat(static_cast<Repeat>((static_cast<int>(queue_.repeat()) + 1) % 3)); queueChanged(); report(); });
     auto ways = std::make_shared<FlexRow>(std::vector<std::shared_ptr<Widget>>{shuffle_, repeat_});
     ways->setGap(8);
-    volume_label_ = text("Vol 80%", 11, kSoft);
+    volume_label_ = text("Vol 80%", textSize(TextRole::Caption), kSoft);
     volume_label_->setFixedSize(55, 0);
     volume_slider_ = std::make_shared<SliderWidget>(80.0f, 0.0f, 100.0f, [this](float v) { setVolume(static_cast<int>(std::lround(v)), true); });
     volume_slider_->setFixedSize(200, 0);
@@ -930,7 +931,7 @@ std::shared_ptr<Widget> App::build() {
     body_ = std::make_shared<FlexRow>(std::vector<std::shared_ptr<Widget>>{library_, now_});
     body_->setCrossAxisAlignment(CrossAxisAlignment::Stretch);
     auto root = std::make_shared<ContainerWidget>(body_);
-    root->setBackgroundColor(Color{0.12f, 0.13f, 0.19f, 1.0f});
+    root->setBackgroundColor(ThemeRole::Background);
 
     XApplication::setOnShortcut([this](const InputMessage& m) { return key(m); });
     XApplication::setOnFrame([this] {
