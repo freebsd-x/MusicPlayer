@@ -568,7 +568,7 @@ void App::cover() {
     const uint64_t mine = ++cover_count_;
     const auto none = [this] {
         art_->clearChildren();
-        auto note = std::make_shared<TextWidget>(ICON_MUSIC, 48.0f);
+        auto note = std::make_shared<TextWidget>(ICON_MUSIC, textSize(TextRole::Hero));
         note->setColor(ThemeRole::TextSecondary);
         art_->addChild(note);
         XApplication::requestFrame();
@@ -881,7 +881,7 @@ std::shared_ptr<Widget> App::build() {
     art_->setBorderRadius(radius::control);
     art_->setMainAxisAlignment(MainAxisAlignment::Center);
     art_->setCrossAxisAlignment(CrossAxisAlignment::Center);
-    auto note = text(ICON_MUSIC, 48, kSoft);
+    auto note = text(ICON_MUSIC, textSize(TextRole::Hero), kSoft);
     art_->addChild(note);
     title_ = text("No Track", textSize(TextRole::Title), kText);
     title_->setFontWeight(600);
