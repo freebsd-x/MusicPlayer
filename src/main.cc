@@ -9,6 +9,7 @@
 // The app's own folder is opened before XApplication::Run, the sandbox being on after
 // that; the music folder comes from the desktop (MediaFolder), to read only.
 
+#include "shared/aside.h"
 #include "library.h"
 #include "player.h"
 #include "queue.h"
@@ -340,7 +341,7 @@ void App::scanFolder() {
     const int fd = ::openat(folder_.get(), ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (fd < 0) return;
     scanning_ = true;
-    std::thread([this, fd, mine = ++scans_, known = songs_, name = folder_name_] {
+    fbx::aside([this, fd, mine = ++scans_, known = songs_, name = folder_name_] {
         const UniqueFd dir(fd);
         auto found = std::make_shared<std::vector<Song>>(scan(dir.get(), known, stop_, [&](size_t done, size_t all) {
             XApplication::post([this, mine, done, all] {
@@ -360,7 +361,7 @@ void App::scanFolder() {
             artists_ = artists(songs_);
             fill();
         });
-    }).detach();
+    });
 }
 
 // The sandbox opens no paths: what's picked or dropped is held open.
@@ -577,7 +578,7 @@ void App::cover() {
     const auto file = openSong(*s);
     const size_t slash = of.rfind('/');
     const int dir = s->file || !folder_ ? -1 : ::openat(folder_.get(), slash == std::string::npos ? "." : of.substr(0, slash).c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-    std::thread([this, file, dir, of, mine, none] {
+    fbx::aside([this, file, dir, of, mine, none] {
         const UniqueFd folder(dir);
         std::vector<uint8_t> rgba;
         uint32_t w = 0, h = 0;
@@ -607,7 +608,7 @@ void App::cover() {
             art_->addChild(image);
             XApplication::requestFrame();
         });
-    }).detach();
+    });
 }
 
 // Four times a second.
@@ -1035,7 +1036,7 @@ void App::start(XBusClient& bus, const std::vector<std::string>& files) {
         if (!fd) return openFiles();
         openOne(std::move(fd), path, !player_.playing());
     });
-    std::thread([this] { while (!stop_) { ::usleep(250'000); XApplication::post([this] { tick(); }); } }).detach();
+    fbx::aside([this] { while (!stop_) { ::usleep(250'000); XApplication::post([this] { tick(); }); } });
     fill();
 }
 
