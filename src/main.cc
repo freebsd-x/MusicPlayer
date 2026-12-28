@@ -143,7 +143,7 @@ private:
     bool ours_ = true;                       // the desktop's media keys are for whoever played last
     int failed_ = 0;
     std::optional<uint32_t> resume_ms_;      // where last time's song was, till it can be opened
-    Clock::time_point kept_at_{}, said_until_{}, reported_at_{};
+    Clock::time_point kept_at_{}, said_until_{}, reported_at_{}, ticked_at_{};
 
     UniqueFd folder_;
     std::string folder_name_, problem_;
@@ -612,12 +612,20 @@ void App::cover() {
 }
 
 // Four times a second.
+// With every frame. Four times a second while a song plays, seen or not (the taskbar's
+// panel is told where it is); otherwise the window isn't woken for it. (A thread woke it as
+// often all the time it was open.)
 void App::tick() {
-    int w = 0, h = 0;
-    XApplication::windowSize(w, h);
     const auto now = Clock::now();
-    if (said_until_ != Clock::time_point{} && now >= said_until_) { said_until_ = {}; fill(); }
+    if (said_until_ != Clock::time_point{}) {
+        if (now >= said_until_) { said_until_ = {}; fill(); }
+        else XApplication::wakeIn(std::chrono::duration<double, std::milli>(said_until_ - now).count() + 1);
+    }
     if (!player_.playing()) return;
+    constexpr auto kEvery = std::chrono::milliseconds(250);
+    if (const auto left = kEvery - (now - ticked_at_); left > std::chrono::milliseconds(0)) return XApplication::wakeIn(std::chrono::duration<double, std::milli>(left).count());
+    ticked_at_ = now;
+    XApplication::wakeIn(static_cast<double>(kEvery.count()));
     showTime();
     if (now - reported_at_ >= std::chrono::seconds(1)) report();
     if (now - kept_at_ >= std::chrono::seconds(10)) remember();
@@ -936,6 +944,7 @@ std::shared_ptr<Widget> App::build() {
 
     XApplication::setOnShortcut([this](const InputMessage& m) { return key(m); });
     XApplication::setOnFrame([this] {
+        tick();
         int w = 0, h = 0;
         XApplication::windowSize(w, h);
         // The library, and the rest for what's playing: at least the 252 its slider and
@@ -1036,7 +1045,6 @@ void App::start(XBusClient& bus, const std::vector<std::string>& files) {
         if (!fd) return openFiles();
         openOne(std::move(fd), path, !player_.playing());
     });
-    fbx::aside([this] { while (!stop_) { ::usleep(250'000); XApplication::post([this] { tick(); }); } });
     fill();
 }
 
