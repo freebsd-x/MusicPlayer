@@ -1,5 +1,6 @@
 #include "library.h"
 
+#include "shared/hangul_names.h"
 #include "xkit/folder_walk.h"
 #include "xkit/media_file.h"
 #include "xkit/natural_order.h"
@@ -33,8 +34,9 @@ bool endsWith(std::string_view name, std::initializer_list<std::string_view> end
 }
 
 // Lower case for finding and for telling two spellings of one name apart from two names:
-// Latin, Greek and Cyrillic letters; the rest has no case.
-std::string folded(std::string_view s) {
+// Latin, Greek and Cyrillic letters; the rest has no case. Korean in whole syllables.
+std::string folded(std::string_view text) {
+    const std::string s = fbx::shared::wholeSyllables(text);
     std::string out;
     out.reserve(s.size());
     for (size_t i = 0; i < s.size(); ++i) {
