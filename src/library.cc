@@ -10,10 +10,14 @@ extern "C" {
 }
 
 #include <algorithm>
+#include <cerrno>
 #include <charconv>
 #include <cstdlib>
 #include <fcntl.h>
+#define LIBICONV_PLUG   // the system's own, whatever other header is found first
+#include <iconv.h>
 #include <map>
+#include <mutex>
 #include <strings.h>
 #include <unordered_map>
 
@@ -72,7 +76,76 @@ std::string clean(std::string s) {
     return s;
 }
 
+std::mutex g_korean_mutex;
+iconv_t g_korean = reinterpret_cast<iconv_t>(-1);
+
+// Its characters as numbers; nothing if it isn't UTF-8.
+std::vector<uint32_t> letters(std::string_view s, bool& good) {
+    std::vector<uint32_t> out;
+    good = true;
+    for (size_t i = 0; i < s.size() && good;) {
+        const auto c = static_cast<unsigned char>(s[i]);
+        const size_t n = c < 0x80 ? 1 : c >= 0xC2 && c < 0xE0 ? 2 : c >= 0xE0 && c < 0xF0 ? 3 : c >= 0xF0 && c < 0xF5 ? 4 : 0;
+        if (!n || i + n > s.size()) { good = false; break; }
+        uint32_t u = n == 1 ? c : c & (0x7Fu >> n);
+        for (size_t k = 1; k < n; ++k) {
+            const auto x = static_cast<unsigned char>(s[i + k]);
+            if ((x & 0xC0) != 0x80) good = false;
+            u = u << 6 | (x & 0x3Fu);
+        }
+        out.push_back(u);
+        i += n;
+    }
+    return out;
+}
+
+std::string fromKorean(std::string bytes) {
+    std::lock_guard lock(g_korean_mutex);
+    if (g_korean == reinterpret_cast<iconv_t>(-1)) return {};
+    (void)::iconv(g_korean, nullptr, nullptr, nullptr, nullptr);
+    std::string out(bytes.size() * 2, '\0');               // (two bytes of it are three)
+    char *in = bytes.data(), *to = out.data();
+    size_t left = bytes.size(), room = out.size();
+    // (The oldest tags hold 30 bytes: the last letter may be cut in half.)
+    if (::iconv(g_korean, &in, &left, &to, &room) == static_cast<size_t>(-1) && !(errno == EINVAL && left == 1 && bytes.size() == 30)) return {};
+    out.resize(out.size() - room);
+    return out;
+}
+
 }  // namespace
+
+void prepareEncodings() noexcept {
+    {
+        std::lock_guard lock(g_korean_mutex);
+        if (g_korean != reinterpret_cast<iconv_t>(-1)) return;
+        g_korean = ::iconv_open("UTF-8", "CP949");
+    }
+    (void)fromKorean("\xB0\xA1");                        // (the first use reads the rest of the tables)
+}
+
+std::string readable(const std::string& tag) {
+    if (std::all_of(tag.begin(), tag.end(), [](char c) { return static_cast<unsigned char>(c) < 0x80; })) return tag;
+    bool good = false;
+    std::string bytes;
+    const auto was = letters(tag, good);
+    if (good) {
+        for (const uint32_t u : was) { if (u > 0xFF) return tag; bytes += static_cast<char>(u); }
+    } else {
+        bytes = tag;
+    }
+    // Two by two, as Korean is; an accent in a word stands alone, or by a plain letter.
+    for (size_t i = 0; i < bytes.size(); ++i) {
+        const auto lead = static_cast<unsigned char>(bytes[i]);
+        if (lead >= 0x80 && ++i < bytes.size() && lead > 0xA0 && static_cast<unsigned char>(bytes[i]) < 0xA1) return tag;
+    }
+    std::string out = fromKorean(std::move(bytes));
+    bool some = false, all = true;
+    for (const uint32_t u : letters(out, good)) {
+        if (u >= 0xAC00 && u <= 0xD7A3) some = true;
+        else if (u >= 0x80 && !(u >= 0x2010 && u <= 0x2606) && !(u >= 0x3000 && u <= 0x303F) && u != 0xB7) all = false;
+    }
+    return some && all ? out : tag;
+}
 
 bool isMusic(std::string_view n) {
     return endsWith(n, {".mp3", ".flac", ".m4a", ".ogg", ".oga", ".opus", ".wav", ".aac", ".wma", ".aif", ".aiff", ".ape", ".wv", ".mka", ".mpc", ".tta", ".alac"});
@@ -90,7 +163,7 @@ bool readTags(int fd, Song& s) {
         if (fc->streams[i]->codecpar->codec_type == AVMEDIA_TYPE_AUDIO) { if (!sound) of_stream = fc->streams[i]->metadata; sound = true; }
     const auto tag = [&](const char* key) -> std::string {
         for (const AVDictionary* from : {static_cast<const AVDictionary*>(fc->metadata), static_cast<const AVDictionary*>(of_stream)})
-            if (const AVDictionaryEntry* e = av_dict_get(from, key, nullptr, 0); e && *e->value) return clean(e->value);
+            if (const AVDictionaryEntry* e = av_dict_get(from, key, nullptr, 0); e && *e->value) return clean(readable(e->value));
         return {};
     };
     if (auto t = tag("title"); !t.empty()) s.title = std::move(t);
@@ -179,10 +252,10 @@ bool parseSong(std::string_view line, Song& s) {
     if (f.size() != 10 || f[0].empty()) return false;
     s = {};
     s.path = std::move(f[0]);
-    s.title = std::move(f[1]);
-    s.artist = std::move(f[2]);
-    s.album = std::move(f[3]);
-    s.album_artist = std::move(f[4]);
+    s.title = readable(f[1]);                             // (kept before it knew of these)
+    s.artist = readable(f[2]);
+    s.album = readable(f[3]);
+    s.album_artist = readable(f[4]);
     const auto num = [](const std::string& t, auto& to) { return std::from_chars(t.data(), t.data() + t.size(), to).ec == std::errc{}; };
     return num(f[5], s.track) && num(f[6], s.disc) && num(f[7], s.ms) && num(f[8], s.size) && num(f[9], s.mtime);
 }

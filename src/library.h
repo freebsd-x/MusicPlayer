@@ -12,6 +12,11 @@
 namespace music {
 
 [[nodiscard]] bool isMusic(std::string_view name);
+// Before the sandbox: what readable() reads its tables from.
+void prepareEncodings() noexcept;
+// Older Korean files write their tags in CP949, which is then taken for Western letters
+// ("±è¹Î¼ö"). Those as they were meant; everything else as it is ("Motörhead").
+[[nodiscard]] std::string readable(const std::string& tag);
 // Title, artist, album and so on from the file's own tags; its name where it has none.
 // False: there's no sound in it.
 bool readTags(int fd, Song& song);

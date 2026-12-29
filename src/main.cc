@@ -1051,6 +1051,7 @@ void App::start(XBusClient& bus, const std::vector<std::string>& files) {
 }  // namespace
 
 int main(int argc, char* argv[]) {
+    prepareEncodings();                      // (before the songs that are kept are read)
     store::open();
     std::vector<std::string> files;
     for (int i = 1; i < argc; ++i) if (argv[i][0] != '-') files.emplace_back(argv[i]);   // (xshell's "--open" isn't one)

@@ -52,6 +52,49 @@ struct Folder {
 template <typename F> bool soon(F f) { for (int i = 0; i < 500; ++i) { if (f()) return true; ::usleep(10000); } return false; }
 }  // namespace
 
+TEST(Library, TagsOfOlderKoreanFiles) {
+    prepareEncodings();
+    EXPECT_EQ(readable("\xB1\xE8\xB9\xCE\xBC\xF6"), "김민수");
+    EXPECT_EQ(readable("±è¹Î¼ö"), "김민수");                               // (as ffmpeg gives it)
+    EXPECT_EQ(readable("\xB3\xAA\xB4\xC2 Love (\xB3\xEB\xB7\xA1)"), "나는 Love (노래)");
+    EXPECT_EQ(readable("A song that is long, \xB1\xE8\xB9\xCE\xBC\xF6 \xB1\xE8"), "A song that is long, 김민수 김");
+    EXPECT_EQ(readable("A song that is long, .\xB1\xE8\xB9\xCE\xBC\xF6 \xB1"), "A song that is long, .김민수 ");   // (cut at 30 bytes)
+    for (const char* as_it_is : {"", "Plain", "김민수", "Motörhead", "Café", "Björk", "Sigur Rós", "Ágætis byrjun", "Für Elise", "¿Qué?", "Ärzte", "ÄÖÜ", "Êèíî",
+                                 "Beyoncé & Jay‐Z", "宇多田ヒカル", "Caf\xE9", "Mot\xF6rhead"})
+        EXPECT_EQ(readable(as_it_is), as_it_is);
+    // A library kept from before.
+    Song s, back;
+    s.path = "a/b.mp3";
+    s.title = "±è¹Î¼ö";
+    s.artist = "Motörhead";
+    ASSERT_TRUE(parseSong(songLine(s), back));
+    EXPECT_EQ(back.title, "김민수");
+    EXPECT_EQ(back.artist, "Motörhead");
+    EXPECT_EQ(back.path, "a/b.mp3");
+}
+
+TEST(Library, TagsReadFromAFile) {
+    prepareEncodings();
+    const Folder f;
+    f.wav("a.wav", 0, 44100);
+    // (An MP3's oldest kind of tag, at the end of a sound that's silent.)
+    std::ofstream out(f.path + "/old.mp3", std::ios::binary);
+    std::string frame("\xFF\xFB\x90\x00", 4);
+    frame.resize(417, '\0');
+    for (int i = 0; i < 60; ++i) out.write(frame.data(), static_cast<std::streamsize>(frame.size()));
+    std::string tag = "TAG";
+    for (const std::string text : {"\xB1\xE8\xB9\xCE\xBC\xF6", "\xB0\xA1\xBC\xF6", "Caf\xE9"}) { std::string t = text; t.resize(30, '\0'); tag += t; }
+    tag.resize(128, '\0');
+    out.write(tag.data(), 128);
+    out.close();
+    Song s;
+    s.path = "old.mp3";
+    const UniqueFd fd(::open((f.path + "/old.mp3").c_str(), O_RDONLY));
+    ASSERT_TRUE(readTags(fd.get(), s));
+    EXPECT_EQ(s.title, "김민수");
+    EXPECT_EQ(s.artist, "가수");
+}
+
 TEST(Queue, GoesOnAndAround) {
     Queue q(1);
     q.set(letters("abc"), 1);
