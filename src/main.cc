@@ -493,7 +493,7 @@ void App::fill() {
             if (!find_.empty() && !matches(s, find_)) continue;
             song(s, s.path == now && !now.empty(), false);
             rows.back().which = i;
-            if (it == by_path.end()) { seen.back().dim = true; if (wide) seen.back().cells[0] = "Not in the music folder"; }
+            if (it == by_path.end()) { seen.back().dim = true; if (wide) seen.back().cells[0] = fbx::xkit::tr("Not in the music folder"); }
         }
         why = fbx::xkit::trf("No songs in this playlist yet. Add some with a song's menu: the right mouse button, or {0}.", {ICON_MORE});
         break;
