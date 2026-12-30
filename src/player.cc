@@ -1,15 +1,15 @@
 #include "player.h"
 
 #include "xkit/media_file.h"
+#include "xkit/sound_shape.h"
 
 extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
-#include <libavutil/opt.h>
-#include <libswresample/swresample.h>
 }
 
 #include <algorithm>
+#include <memory>
 #include <vector>
 
 namespace music {
@@ -19,7 +19,7 @@ struct Player::Source {
     Track track;
     AVFormatContext* fc = nullptr;
     AVCodecContext* cc = nullptr;
-    SwrContext* swr = nullptr;
+    std::unique_ptr<fbx::xkit::SoundShape> shape;   // to two channels of 16 bits at kRate, by xkit's mixer and resampler
     AVPacket* pkt = av_packet_alloc();
     AVFrame* frame = av_frame_alloc();
     int stream = -1, errors = 0;
@@ -32,7 +32,6 @@ struct Player::Source {
     ~Source() {
         av_frame_free(&frame);
         av_packet_free(&pkt);
-        swr_free(&swr);
         avcodec_free_context(&cc);
         if (fc) fbx::xkit::closeMediaFd(fc);
     }
@@ -50,15 +49,11 @@ struct Player::Source {
         cc->pkt_timebase = fc->streams[stream]->time_base;   // (what's padding at its ends is cut by that)
         return avcodec_open2(cc, codec, nullptr) >= 0;
     }
-    bool resampler() {
-        const AVChannelLayout stereo = AV_CHANNEL_LAYOUT_STEREO;
-        return swr_alloc_set_opts2(&swr, &stereo, AV_SAMPLE_FMT_S16, kRate, &frame->ch_layout, static_cast<AVSampleFormat>(frame->format), frame->sample_rate, 0, nullptr) >= 0 && swr_init(swr) >= 0;
-    }
     void seek(uint32_t ms) {
         const int64_t us = static_cast<int64_t>(ms) * 1000 + (fc->start_time != AV_NOPTS_VALUE ? fc->start_time : 0);
         if (av_seek_frame(fc, -1, us, AVSEEK_FLAG_BACKWARD) < 0) return;
         avcodec_flush_buffers(cc);
-        swr_free(&swr);
+        shape.reset();
         sent_all = done = false;
         skip_to_us = us;
         base_ms = ms;
@@ -75,15 +70,18 @@ struct Player::Source {
                     if (at + frame->nb_samples * 1000000LL / std::max(1, frame->sample_rate) <= skip_to_us) { av_frame_unref(frame); continue; }
                 }
                 skip_to_us = -1;
-                if (!swr && !resampler()) { done = true; return false; }
-                convert(pcm, const_cast<const uint8_t**>(frame->extended_data), frame->nb_samples);
+                if (!shape) shape = fbx::xkit::SoundShape::make(kRate, fbx::media::Resampler::Quality::Best);
+                // (False with nothing made is a frame too short to give any yet; a kind of
+                // sound that can't be taken gives none ever, and the song ends as one that's broken.)
+                (void)shape->convert(*frame, pcm);
+                frames += static_cast<int64_t>(pcm.size() / 2);
                 av_frame_unref(frame);
                 if (!pcm.empty()) return true;
                 continue;
             }
             if (rc == AVERROR_EOF) {
                 done = true;
-                if (swr) convert(pcm, nullptr, 0);   // (the last few, kept back by the resampler)
+                if (shape && shape->finish(pcm)) frames += static_cast<int64_t>(pcm.size() / 2);   // (the last few, kept back by the resampler)
                 return !pcm.empty();
             }
             if (rc != AVERROR(EAGAIN) && ++errors > 200) { done = true; return false; }
@@ -93,16 +91,6 @@ struct Player::Source {
             av_packet_unref(pkt);
         }
         return false;
-    }
-    void convert(std::vector<int16_t>& pcm, const uint8_t** in, int n) {
-        const int room = swr_get_out_samples(swr, n);
-        if (room <= 0) return;
-        const size_t had = pcm.size();
-        pcm.resize(had + static_cast<size_t>(room) * 2);
-        auto* to = reinterpret_cast<uint8_t*>(pcm.data() + had);
-        const int got = swr_convert(swr, &to, room, in, n);
-        pcm.resize(had + static_cast<size_t>(std::max(0, got)) * 2);
-        frames += std::max(0, got);
     }
     [[nodiscard]] uint32_t ms() const { return static_cast<uint32_t>(base_ms + frames * 1000 / kRate); }
     [[nodiscard]] uint32_t length() const { return fc->duration > 0 ? static_cast<uint32_t>(fc->duration / 1000) : 0; }
