@@ -283,6 +283,32 @@ TEST(Player, SeeksAndSaysWhatItCant) {
     EXPECT_EQ(p.position(), 0u);
 }
 
+// What's written isn't heard yet: it ends when it has been, and a song that comes meanwhile follows.
+TEST(Player, EndsOnceItsHeard) {
+    const Folder d;
+    d.wav("a.wav", 0, 4000);
+    d.wav("b.wav", 10000, 4000);
+    using Clock = std::chrono::steady_clock;
+    std::atomic<Clock::rep> last{0};
+    std::atomic<int> nexts{0}, ends{0};
+    const auto now = [] { return Clock::now().time_since_epoch().count(); };
+    const auto since = [&] { return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::duration(now() - last.load())).count(); };
+    Player p([&](const int16_t*, size_t) { last = now(); }, [] {}, [&] { return static_cast<uint32_t>(std::max<long long>(0, 400 - since())); });
+    std::atomic<long long> after{0};
+    p.on_next = [&](uint64_t) { ++nexts; };
+    p.on_end = [&] { after = since(), ++ends; };
+    p.play(d.track("a.wav", 1), 0, true);
+    ASSERT_TRUE(soon([&] { return ends.load() == 1; }));
+    EXPECT_GE(after.load(), 390);
+    last = 0;
+    p.play(d.track("a.wav", 1), 0, true);
+    ASSERT_TRUE(soon([&] { return last.load() != 0; }));
+    ::usleep(100000);
+    p.setNext(d.track("b.wav", 2));
+    ASSERT_TRUE(soon([&] { return nexts.load() == 1; }));
+    ASSERT_TRUE(soon([&] { return ends.load() == 2; }));
+}
+
 // A mixer of our own, as fast as it's told: what it reads is what was written, once, in order.
 TEST(RingOut, AllOfItIsHeardInOrder) {
     music::RingOut out;

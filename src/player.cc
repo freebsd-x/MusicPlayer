@@ -9,6 +9,7 @@ extern "C" {
 }
 
 #include <algorithm>
+#include <chrono>
 #include <memory>
 #include <vector>
 
@@ -117,7 +118,7 @@ void Player::play(Track t, uint32_t from_ms, bool playing) {
     duration_ = 0;
     wake_.notify_all();
 }
-void Player::setNext(std::optional<Track> t) { std::lock_guard lk(mutex_); next_ = std::move(t); }
+void Player::setNext(std::optional<Track> t) { std::lock_guard lk(mutex_); next_ = std::move(t); wake_.notify_all(); }
 void Player::setPlaying(bool on) { std::lock_guard lk(mutex_); playing_ = on; wake_.notify_all(); }
 void Player::stop() {
     std::lock_guard lk(mutex_);
@@ -167,6 +168,12 @@ void Player::run() {
             std::lock_guard lk(mutex_);
             if (!wanted_ && !seek_ && !stopped_) position_ = at > behind ? at - behind : 0;
             continue;
+        }
+        // The last one's end: once it's been heard, all of it. (What on_end does may drop the rest.)
+        if (waiting_ms_) {
+            std::unique_lock lk(mutex_);
+            if (!next_) wake_.wait_for(lk, std::chrono::milliseconds(waiting_ms_()), [&] { return quit_ || wanted_ || seek_ || stopped_ || next_ || !playing_; });
+            if (quit_ || !playing_) continue;    // (paused: its end comes when it goes on)
         }
         // Its end: straight on, with what's left of it still to be heard.
         std::optional<Track> next;

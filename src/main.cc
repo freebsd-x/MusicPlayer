@@ -120,6 +120,11 @@ private:
     void showSong();
     void showTime();
     void cover();
+    void fitCover() {                        // (in the room there is for it)
+        if (!cover_shown_) return;
+        const float fit = static_cast<float>(art_size_) / std::max(cover_w_, cover_h_);
+        cover_shown_->setFixedSize(cover_w_ * fit, cover_h_ * fit);
+    }
     void say(const std::string& s) { info_->setText(fbx::xkit::tr(s)); said_until_ = Clock::now() + std::chrono::seconds(5); XApplication::requestFrame(); }
     void tick();
     bool key(const InputMessage& m);
@@ -159,6 +164,8 @@ private:
     size_t open_list_ = 0;
     std::vector<Row> rows_;
     int width_ = 0;
+    std::shared_ptr<ImageWidget> cover_shown_;
+    float cover_w_ = 1, cover_h_ = 1;
     int art_size_ = 220;   // (the cover's side, smaller in a short window)
 
     std::shared_ptr<SegmentedControlWidget> tabs_;
@@ -569,6 +576,7 @@ void App::cover() {
     const uint64_t mine = ++cover_count_;
     const auto none = [this] {
         art_->clearChildren();
+        cover_shown_ = nullptr;
         auto note = std::make_shared<TextWidget>(ICON_MUSIC, textSize(TextRole::Hero));
         note->setColor(ThemeRole::TextSecondary);
         art_->addChild(note);
@@ -602,8 +610,8 @@ void App::cover() {
             if (mine != cover_count_) return;
             if (!have || !w || !h) return none();
             auto image = std::make_shared<ImageWidget>(std::move(*pixels), w, h);
-            const float fit = 220.0f / static_cast<float>(std::max(w, h));
-            image->setFixedSize(static_cast<float>(w) * fit, static_cast<float>(h) * fit);
+            cover_shown_ = image, cover_w_ = static_cast<float>(w), cover_h_ = static_cast<float>(h);
+            fitCover();
             art_->clearChildren();
             art_->addChild(image);
             XApplication::requestFrame();
@@ -958,6 +966,7 @@ std::shared_ptr<Widget> App::build() {
         if (art != art_size_) {
             art_size_ = art;
             art_->setFixedSize(static_cast<float>(art), static_cast<float>(art));
+            fitCover();
         }
         if (side == width_) return;
         width_ = side;
