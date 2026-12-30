@@ -11,6 +11,6 @@
     "audio/mpeg",
     "audio/flac",
     "audio/wav",
-    "audio/ogg"
+    "audio/ogg", "audio/mp4", "audio/opus", "audio/aac", "audio/aiff", "audio/x-ms-wma", "audio/x-ape", "audio/x-wavpack", "audio/x-musepack", "audio/x-tta", "audio/x-matroska"
   ]
 }
