@@ -974,6 +974,7 @@ std::shared_ptr<Widget> App::build() {
         library_->setFixedSize(static_cast<float>(side), 0);
         fill();                              // (other columns, maybe)
     });
+    XApplication::setOnEnding([this] { remember(); AppSettings::flush(); });
     XApplication::setOnCloseRequest([this] {
         stop_ = true;
         remember();
