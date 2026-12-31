@@ -1,6 +1,7 @@
 #include "library.h"
 
 #include "shared/hangul_names.h"
+#include "shared/letter_case.h"
 #include "xkit/folder_walk.h"
 #include "xkit/media_file.h"
 #include "xkit/natural_order.h"
@@ -33,33 +34,32 @@ bool endsWith(std::string_view name, std::initializer_list<std::string_view> end
     return false;
 }
 
-// Lower case for finding and for telling two spellings of one name apart from two names:
-// Latin, Greek and Cyrillic letters; the rest has no case. Korean in whole syllables.
-std::string folded(std::string_view text) {
-    const std::string s = fbx::shared::wholeSyllables(text);
-    std::string out;
-    out.reserve(s.size());
-    for (size_t i = 0; i < s.size(); ++i) {
-        const auto c = static_cast<unsigned char>(s[i]);
-        if (c < 0x80) { out.push_back(static_cast<char>(c >= 'A' && c <= 'Z' ? c + 32 : c)); continue; }
-        if (i + 1 < s.size() && c >= 0xC3 && c <= 0xD1) {
-            uint32_t u = (c & 0x1Fu) << 6 | (static_cast<unsigned char>(s[i + 1]) & 0x3Fu);
-            if ((u >= 0xC0 && u <= 0xDE && u != 0xD7) || (u >= 0x391 && u <= 0x3A9) || (u >= 0x410 && u <= 0x42F)) u += 32;
-            else if (u >= 0x400 && u <= 0x40F) u += 80;
-            else if (u >= 0x100 && u <= 0x137 && !(u & 1)) ++u;
-            out.push_back(static_cast<char>(0xC0 | u >> 6));
-            out.push_back(static_cast<char>(0x80 | (u & 0x3F)));
-            ++i;
-            continue;
-        }
-        out.push_back(static_cast<char>(c));
-    }
-    return out;
-}
+// Small letters for finding and for telling two spellings of one name apart from two names.
+// Korean in whole syllables.
+std::string folded(std::string_view text) { return fbx::shared::lowerCase(fbx::shared::wholeSyllables(text)); }
 
 std::string_view folderOf(std::string_view path) {
     const size_t slash = path.rfind('/');
     return slash == std::string_view::npos ? std::string_view{} : path.substr(0, slash);
+}
+
+uint32_t number(const char* s) { const long v = std::strtol(s, nullptr, 10); return v > 0 && v < 100000 ? static_cast<uint32_t>(v) : 0; }
+
+// The folder an album is in, and which disc of it: "The Wall" and 2 for a song in "The Wall/CD 2".
+struct AlbumFolder { std::string_view path; uint32_t disc = 0; };
+AlbumFolder albumFolder(std::string_view path) {
+    const std::string_view in = folderOf(path);
+    const size_t slash = in.rfind('/');
+    if (slash == std::string_view::npos) return {in};                // (at the top: of no one album)
+    std::string last = folded(in.substr(slash + 1));
+    for (const std::string_view disc : {"cd", "disc", "disk", "디스크"}) {
+        if (!last.starts_with(disc)) continue;
+        size_t at = disc.size();
+        while (at < last.size() && (last[at] == ' ' || last[at] == '-' || last[at] == '_' || last[at] == '.')) ++at;
+        const size_t digits = last.find_first_not_of("0123456789", at);
+        if (at < last.size() && digits == std::string::npos && last.size() - at <= 2) return {in.substr(0, slash), number(last.c_str() + at)};
+    }
+    return {in};
 }
 
 // "The Cure" is looked for under C.
@@ -67,8 +67,6 @@ bool nameLess(const std::string& a, const std::string& b) {
     const auto bare = [](const std::string& s) { return ::strncasecmp(s.c_str(), "the ", 4) == 0 ? s.substr(4) : s; };
     return fbx::xkit::nameBefore(bare(a), bare(b));
 }
-
-uint32_t number(const char* s) { const long v = std::strtol(s, nullptr, 10); return v > 0 && v < 100000 ? static_cast<uint32_t>(v) : 0; }
 
 std::string clean(std::string s) {
     for (char& c : s) if (static_cast<unsigned char>(c) < 0x20) c = ' ';
@@ -271,12 +269,12 @@ std::vector<size_t> byTitle(const std::vector<Song>& songs) {
 
 std::vector<Group> albums(const std::vector<Song>& songs) {
     // One album is one name by one artist; with no word of whose it is, what's in one
-    // folder (two records called "Greatest Hits" are two).
+    // folder (two records called "Greatest Hits" are two; "CD 1" and "CD 2" in one are one).
     std::map<std::string, Group> all;
     for (size_t i = 0; i < songs.size(); ++i) {
         const Song& s = songs[i];
         if (s.album.empty()) continue;
-        const std::string key = folded(s.album) + '\n' + (s.album_artist.empty() ? "/" + std::string(folderOf(s.path)) : folded(s.album_artist));
+        const std::string key = folded(s.album) + '\n' + (s.album_artist.empty() ? "/" + std::string(albumFolder(s.path).path) : folded(s.album_artist));
         Group& g = all[key];
         if (g.songs.empty()) { g.name = s.album; g.by = s.by(); }
         else if (folded(g.by) != folded(s.by())) g.by = "Various Artists";
@@ -286,7 +284,8 @@ std::vector<Group> albums(const std::vector<Song>& songs) {
     for (auto& [key, g] : all) {
         std::stable_sort(g.songs.begin(), g.songs.end(), [&](size_t a, size_t b) {
             const Song &x = songs[a], &y = songs[b];
-            if (x.disc != y.disc) return x.disc < y.disc;
+            const auto disc = [](const Song& s) { return s.disc ? s.disc : albumFolder(s.path).disc; };
+            if (const uint32_t a = disc(x), b = disc(y); a != b) return a < b;
             if (x.track != y.track) return x.track < y.track;
             return fbx::xkit::nameBefore(x.path, y.path);
         });

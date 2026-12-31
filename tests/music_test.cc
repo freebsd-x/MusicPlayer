@@ -203,6 +203,30 @@ TEST(Library, AlbumsAndArtists) {
     EXPECT_TRUE(matches(all[5], "  "));
 }
 
+TEST(Library, AnAlbumOfTwoDiscsIsOne) {
+    std::vector<Song> all;
+    for (const char* in : {"Pink Floyd/The Wall/CD1/a.mp3", "Pink Floyd/The Wall/CD 2/b.mp3", "Pink Floyd/The Wall/disc-03/c.mp3"}) {
+        all.push_back(song("S", "Pink Floyd", "The Wall", 1));
+        all.back().path = in;
+        all.back().disc = static_cast<uint32_t>(all.size());
+    }
+    ASSERT_EQ(albums(all).size(), 1u);
+    EXPECT_EQ(albums(all)[0].songs, (std::vector<size_t>{0, 1, 2}));
+    // Not said in the songs: as the folders say.
+    for (auto& s : all) s.disc = 0;
+    all[0].track = 2;
+    std::swap(all[1].path, all[2].path);
+    EXPECT_EQ(albums(all)[0].songs, (std::vector<size_t>{0, 2, 1}));
+    all[1].path = "Pink Floyd/The Wall/Live/b.mp3";                 // (no disc of it)
+    all[2].path = "Pink Floyd/The Wall/CD Extra/c.mp3";
+    EXPECT_EQ(albums(all).size(), 3u);
+}
+
+TEST(Library, FoundWhateverTheCaseInAnyLetters) {
+    EXPECT_TRUE(matches(song("Łódź", "ŽIŽEK"), "łódź žižek"));
+    EXPECT_TRUE(matches(song("Việt Nam", "ĐẶNG"), "VIỆT đặng"));
+}
+
 TEST(Library, TheCoverOfAFolder) {
     EXPECT_EQ(coverAmong({"a.mp3", "back.jpg", "Folder.JPG", "x.png"}), "Folder.JPG");
     EXPECT_EQ(coverAmong({"Folder.jpg", "cover.png"}), "cover.png");
